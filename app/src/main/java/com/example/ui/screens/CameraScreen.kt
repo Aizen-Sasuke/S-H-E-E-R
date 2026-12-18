@@ -101,6 +101,7 @@ fun CameraScreen(
   onTimerSelected: (TimerOption) -> Unit,
   onAspectRatioSelected: (AspectRatioOption) -> Unit,
   onShutterClick: () -> Unit,
+  onCancelPendingTimer: () -> Unit = {},
   onClearStatus: () -> Unit,
   onOpenCollection: () -> Unit,
   onOpenGallery: () -> Unit,
@@ -168,12 +169,8 @@ fun CameraScreen(
               .padding(horizontal = SheerTheme.spacing.screenHorizontal),
           contentAlignment = Alignment.Center,
         ) {
-          val containerRatio =
-            if (maxWidth > maxHeight) {
-              1f / uiState.aspectRatio.portraitRatio
-            } else {
-              uiState.aspectRatio.portraitRatio
-            }
+          val isLandscape = maxWidth > maxHeight
+          val containerRatio = uiState.aspectRatio.targetRatioForOrientation(isLandscape)
 
           val viewfinderModifier =
             if (maxWidth / maxHeight > containerRatio) {
@@ -201,6 +198,8 @@ fun CameraScreen(
               CameraPreviewHost(
                 cameraController = cameraController,
                 uiState = uiState,
+                isLandscape = isLandscape,
+                onCancelPendingTimer = onCancelPendingTimer,
               )
 
               if (bindState is CameraBindState.Bound && settings.showGrid) {
@@ -349,6 +348,8 @@ private fun CameraTopBar(
 private fun CameraPreviewHost(
   cameraController: SheerCameraController,
   uiState: SheerUiState,
+  isLandscape: Boolean,
+  onCancelPendingTimer: () -> Unit,
 ) {
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
@@ -357,19 +358,11 @@ private fun CameraPreviewHost(
     remember(context) {
       PreviewView(context).apply {
         implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+        scaleType = PreviewView.ScaleType.FILL_CENTER
       }
     }
 
-  LaunchedEffect(previewView, uiState.aspectRatio) {
-    previewView.scaleType =
-      if (uiState.aspectRatio == AspectRatioOption.RATIO_1_1) {
-        PreviewView.ScaleType.FILL_CENTER
-      } else {
-        PreviewView.ScaleType.FIT_CENTER
-      }
-  }
-
-  LaunchedEffect(lifecycleOwner, uiState.lensFacing, uiState.aspectRatio) {
+  LaunchedEffect(lifecycleOwner, uiState.lensFacing, uiState.aspectRatio, isLandscape) {
     cameraController.bindToLifecycle(
       lifecycleOwner = lifecycleOwner,
       previewView = previewView,
@@ -378,11 +371,14 @@ private fun CameraPreviewHost(
       flashMode = uiState.flashMode,
       zoomRatio = uiState.zoomRatio,
       exposureEv = uiState.exposureEv,
+      displayRotation = previewView.display?.rotation ?: android.view.Surface.ROTATION_0,
+      isLandscape = isLandscape,
     )
   }
 
   DisposableEffect(lifecycleOwner) {
     onDispose {
+      onCancelPendingTimer()
       cameraController.unbind()
     }
   }
@@ -669,7 +665,7 @@ private fun SecondaryControlsBar(
       SecondaryToggleChip(
         label = "${stringResource(R.string.control_ratio)} ${uiState.aspectRatio.label}",
         selected = uiState.activeSecondaryPanel == SecondaryPanel.RATIO,
-        enabled = true,
+        enabled = !uiState.isCapturing,
         onClick = { onToggleSecondaryPanel(SecondaryPanel.RATIO) },
         testTag = "secondary_ratio_chip",
       )
@@ -763,6 +759,7 @@ private fun CameraBottomDock(
         presets = SheerPresets.all,
         selectedPresetId = uiState.selectedPresetId,
         onPresetSelected = onSelectPreset,
+        enabled = !uiState.isCapturing,
         modifier = Modifier.weight(1f),
       )
       SheerControlButton(

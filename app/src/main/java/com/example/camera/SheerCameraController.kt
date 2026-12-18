@@ -3,16 +3,22 @@ package com.example.camera
 import android.content.Context
 import android.net.Uri
 import android.util.Range
+import android.util.Rational
+import android.view.Surface
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
+import androidx.camera.core.UseCaseGroup
+import androidx.camera.core.ViewPort
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import com.example.model.AspectRatioOption
 import com.example.model.CameraLensFacing
@@ -38,126 +44,396 @@ sealed interface CameraBindState {
   data class Unavailable(val reason: String) : CameraBindState
 }
 
+data class CameraBindConfig(
+  val lensFacing: CameraLensFacing,
+  val aspectRatio: AspectRatioOption,
+  val displayRotation: Int,
+  val isLandscape: Boolean,
+)
+
+internal interface CameraSessionHandle {
+  val minZoom: Float
+  val maxZoom: Float
+  val hasFlash: Boolean
+  val exposureRange: Range<Int>
+  val exposureStepEv: Float
+
+  fun setFlashMode(flashMode: FlashMode)
+
+  fun setTargetRotation(rotation: Int)
+
+  fun applyZoom(zoomRatio: Float)
+
+  fun applyExposureEv(targetEv: Float)
+
+  fun takePicture(
+    outputOptions: ImageCapture.OutputFileOptions,
+    onSuccess: (Uri?) -> Unit,
+    onError: (String) -> Unit,
+  )
+}
+
+internal interface CameraProviderHandle {
+  fun hasCamera(lensFacing: CameraLensFacing): Boolean
+
+  fun unbindAll()
+
+  fun bind(
+    lifecycleOwner: LifecycleOwner,
+    surfaceProvider: Preview.SurfaceProvider?,
+    config: CameraBindConfig,
+    flashMode: FlashMode,
+  ): CameraSessionHandle
+}
+
+internal interface CameraBackend {
+  fun requestProvider(
+    onSuccess: (CameraProviderHandle) -> Unit,
+    onError: (Throwable) -> Unit,
+  )
+}
+
 /**
  * Lifecycle-safe CameraX integration point for SHEER.
- * Never simulates capture or generates fake preview frames when hardware is unavailable.
+ * Guards against out-of-order async initialization, stale references, and disposal races.
  */
-class SheerCameraController(private val context: Context) {
+class SheerCameraController internal constructor(
+  private val backend: CameraBackend,
+) {
+
+  constructor(context: Context) : this(CameraXBackend(context.applicationContext))
 
   private val _bindState = MutableStateFlow<CameraBindState>(CameraBindState.Idle)
   val bindState: StateFlow<CameraBindState> = _bindState.asStateFlow()
 
-  private var cameraProvider: ProcessCameraProvider? = null
-  private var boundCamera: Camera? = null
-  private var imageCapture: ImageCapture? = null
+  private var bindGeneration: Long = 0L
+  private var activeConfig: CameraBindConfig? = null
+  private var pendingConfig: CameraBindConfig? = null
+  private var activeProvider: CameraProviderHandle? = null
+  private var activeSession: CameraSessionHandle? = null
+
+  private var observedLifecycle: Lifecycle? = null
+  private val lifecycleObserver = LifecycleEventObserver { _, event ->
+    if (event == Lifecycle.Event.ON_DESTROY) {
+      unbind()
+    }
+  }
+
+  private var latestFlashMode: FlashMode = FlashMode.OFF
+  private var latestZoomRatio: Float = 1.0f
+  private var latestExposureEv: Float = 0.0f
 
   fun bindToLifecycle(
     lifecycleOwner: LifecycleOwner,
-    previewView: PreviewView,
+    previewView: PreviewView?,
     lensFacing: CameraLensFacing,
     aspectRatio: AspectRatioOption,
     flashMode: FlashMode,
     zoomRatio: Float,
     exposureEv: Float,
+    displayRotation: Int = previewView?.display?.rotation ?: Surface.ROTATION_0,
+    isLandscape: Boolean = false,
   ) {
+    latestFlashMode = flashMode
+    latestZoomRatio = zoomRatio
+    latestExposureEv = exposureEv
+
+    val config =
+      CameraBindConfig(
+        lensFacing = lensFacing,
+        aspectRatio = aspectRatio,
+        displayRotation = displayRotation,
+        isLandscape = isLandscape,
+      )
+
+    if (lifecycleOwner.lifecycle.currentState == Lifecycle.State.DESTROYED) {
+      unbind()
+      return
+    }
+
+    val currentState = _bindState.value
+    val sameLifecycle = observedLifecycle === lifecycleOwner.lifecycle
+    if (sameLifecycle &&
+      ((currentState is CameraBindState.Bound && activeConfig == config && activeSession != null) ||
+        (currentState is CameraBindState.Binding && pendingConfig == config))
+    ) {
+      return
+    }
+
+    attachLifecycleObserver(lifecycleOwner.lifecycle)
+
+    val requestGeneration = ++bindGeneration
+    pendingConfig = config
+    activeConfig = null
+    activeSession = null
     _bindState.value = CameraBindState.Binding
-    val providerFuture = ProcessCameraProvider.getInstance(context)
-    providerFuture.addListener(
-      {
+
+    backend.requestProvider(
+      onSuccess = { provider ->
+        if (requestGeneration != bindGeneration) {
+          return@requestProvider
+        }
+        if (lifecycleOwner.lifecycle.currentState == Lifecycle.State.DESTROYED) {
+          pendingConfig = null
+          _bindState.value = CameraBindState.Idle
+          return@requestProvider
+        }
+
         try {
-          val provider = providerFuture.get()
-          cameraProvider = provider
-
-          val selector =
-            when (lensFacing) {
-              CameraLensFacing.REAR -> CameraSelector.DEFAULT_BACK_CAMERA
-              CameraLensFacing.FRONT -> CameraSelector.DEFAULT_FRONT_CAMERA
-            }
-
-          if (!provider.hasCamera(selector)) {
+          activeProvider = provider
+          if (!provider.hasCamera(config.lensFacing)) {
+            pendingConfig = null
             _bindState.value =
               CameraBindState.Unavailable("No matching camera hardware available on this device.")
-            return@addListener
+            return@requestProvider
           }
 
-          val resolutionSelector =
-            ResolutionSelector.Builder()
-              .setAspectRatioStrategy(
-                AspectRatioStrategy(
-                  aspectRatio.cameraXAspectRatio,
-                  AspectRatioStrategy.FALLBACK_RULE_AUTO,
-                ),
-              )
-              .build()
-
-          val preview =
-            Preview.Builder()
-              .setResolutionSelector(resolutionSelector)
-              .build()
-              .also { it.surfaceProvider = previewView.surfaceProvider }
-
-          val rotation = previewView.display?.rotation ?: android.view.Surface.ROTATION_0
-          val capture =
-            ImageCapture.Builder()
-              .setResolutionSelector(resolutionSelector)
-              .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-              .setFlashMode(flashMode.cameraXMode)
-              .setTargetRotation(rotation)
-              .build()
-
           provider.unbindAll()
-          val camera = provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
-          boundCamera = camera
-          imageCapture = capture
+          val session =
+            provider.bind(
+              lifecycleOwner = lifecycleOwner,
+              surfaceProvider = previewView?.surfaceProvider,
+              config = config,
+              flashMode = latestFlashMode,
+            )
 
-          val zoomState = camera.cameraInfo.zoomState.value
-          val minZoom = zoomState?.minZoomRatio ?: 1f
-          val maxZoom = zoomState?.maxZoomRatio ?: 4f
-          val exposureState = camera.cameraInfo.exposureState
-          val expRange =
-            if (exposureState.isExposureCompensationSupported) {
-              exposureState.exposureCompensationRange
-            } else {
-              Range(0, 0)
-            }
-          val expStep = exposureState.exposureCompensationStep.toFloat()
+          if (requestGeneration != bindGeneration) {
+            provider.unbindAll()
+            return@requestProvider
+          }
 
-          applyZoom(zoomRatio.coerceIn(minZoom, maxZoom))
-          applyExposureEv(exposureEv)
+          activeSession = session
+          activeConfig = config
+          pendingConfig = null
+
+          session.setFlashMode(latestFlashMode)
+          session.applyZoom(latestZoomRatio.coerceIn(session.minZoom, session.maxZoom))
+          session.applyExposureEv(latestExposureEv)
 
           _bindState.value =
             CameraBindState.Bound(
-              minZoom = minZoom,
-              maxZoom = maxZoom,
-              hasFlash = camera.cameraInfo.hasFlashUnit(),
-              exposureRange = expRange,
-              exposureStepEv = expStep,
+              minZoom = session.minZoom,
+              maxZoom = session.maxZoom,
+              hasFlash = session.hasFlash,
+              exposureRange = session.exposureRange,
+              exposureStepEv = session.exposureStepEv,
             )
         } catch (t: Throwable) {
+          if (requestGeneration == bindGeneration) {
+            pendingConfig = null
+            activeConfig = null
+            activeSession = null
+            _bindState.value =
+              CameraBindState.Unavailable(
+                t.localizedMessage ?: "CameraX initialization unavailable.",
+              )
+          }
+        }
+      },
+      onError = { t ->
+        if (requestGeneration == bindGeneration) {
+          pendingConfig = null
+          activeConfig = null
+          activeSession = null
           _bindState.value =
             CameraBindState.Unavailable(
               t.localizedMessage ?: "CameraX initialization unavailable.",
             )
         }
       },
-      ContextCompat.getMainExecutor(context),
     )
   }
 
   fun setFlashMode(flashMode: FlashMode) {
-    imageCapture?.flashMode = flashMode.cameraXMode
+    latestFlashMode = flashMode
+    activeSession?.setFlashMode(flashMode)
+  }
+
+  fun updateTargetRotation(rotation: Int) {
+    activeSession?.setTargetRotation(rotation)
   }
 
   fun applyZoom(zoomRatio: Float) {
-    val camera = boundCamera ?: return
-    val zoomState = camera.cameraInfo.zoomState.value
-    val min = zoomState?.minZoomRatio ?: 1f
-    val max = zoomState?.maxZoomRatio ?: 4f
-    camera.cameraControl.setZoomRatio(zoomRatio.coerceIn(min, max))
+    latestZoomRatio = zoomRatio
+    val session = activeSession ?: return
+    session.applyZoom(zoomRatio.coerceIn(session.minZoom, session.maxZoom))
   }
 
   fun applyExposureEv(targetEv: Float) {
-    val camera = boundCamera ?: return
+    latestExposureEv = targetEv
+    activeSession?.applyExposureEv(targetEv)
+  }
+
+  fun capturePhoto(
+    outputOptions: ImageCapture.OutputFileOptions,
+    onSuccess: (Uri?) -> Unit,
+    onError: (String) -> Unit,
+  ) {
+    val session = activeSession
+    if (session == null || _bindState.value !is CameraBindState.Bound) {
+      onError("Camera is not ready for capture.")
+      return
+    }
+    session.takePicture(outputOptions, onSuccess, onError)
+  }
+
+  fun unbind() {
+    bindGeneration++
+    pendingConfig = null
+    activeConfig = null
+    activeSession = null
+    observedLifecycle?.removeObserver(lifecycleObserver)
+    observedLifecycle = null
+    runCatching { activeProvider?.unbindAll() }
+    _bindState.value = CameraBindState.Idle
+  }
+
+  private fun attachLifecycleObserver(lifecycle: Lifecycle) {
+    if (observedLifecycle === lifecycle) return
+    observedLifecycle?.removeObserver(lifecycleObserver)
+    observedLifecycle = lifecycle
+    lifecycle.addObserver(lifecycleObserver)
+  }
+}
+
+private class CameraXBackend(private val appContext: Context) : CameraBackend {
+  override fun requestProvider(
+    onSuccess: (CameraProviderHandle) -> Unit,
+    onError: (Throwable) -> Unit,
+  ) {
+    val providerFuture = ProcessCameraProvider.getInstance(appContext)
+    providerFuture.addListener(
+      {
+        try {
+          val provider = providerFuture.get()
+          onSuccess(CameraXProviderHandle(appContext, provider))
+        } catch (t: Throwable) {
+          onError(t)
+        }
+      },
+      ContextCompat.getMainExecutor(appContext),
+    )
+  }
+}
+
+private class CameraXProviderHandle(
+  private val appContext: Context,
+  private val provider: ProcessCameraProvider,
+) : CameraProviderHandle {
+
+  override fun hasCamera(lensFacing: CameraLensFacing): Boolean =
+    provider.hasCamera(lensFacing.toSelector())
+
+  override fun unbindAll() {
+    provider.unbindAll()
+  }
+
+  override fun bind(
+    lifecycleOwner: LifecycleOwner,
+    surfaceProvider: Preview.SurfaceProvider?,
+    config: CameraBindConfig,
+    flashMode: FlashMode,
+  ): CameraSessionHandle {
+    val resolutionSelector =
+      ResolutionSelector.Builder()
+        .setAspectRatioStrategy(
+          AspectRatioStrategy(
+            config.aspectRatio.cameraXAspectRatio,
+            AspectRatioStrategy.FALLBACK_RULE_AUTO,
+          ),
+        )
+        .build()
+
+    val preview =
+      Preview.Builder()
+        .setResolutionSelector(resolutionSelector)
+        .setTargetRotation(config.displayRotation)
+        .build()
+        .also { it.surfaceProvider = surfaceProvider }
+
+    val imageCapture =
+      ImageCapture.Builder()
+        .setResolutionSelector(resolutionSelector)
+        .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+        .setFlashMode(flashMode.cameraXMode)
+        .setTargetRotation(config.displayRotation)
+        .build()
+
+    val viewPortRational =
+      if (config.aspectRatio == AspectRatioOption.RATIO_1_1) {
+        Rational(1, 1)
+      } else if (config.isLandscape) {
+        Rational(config.aspectRatio.portraitHeightUnits, config.aspectRatio.portraitWidthUnits)
+      } else {
+        Rational(config.aspectRatio.portraitWidthUnits, config.aspectRatio.portraitHeightUnits)
+      }
+
+    val viewPort =
+      ViewPort.Builder(viewPortRational, config.displayRotation)
+        .setScaleType(ViewPort.FILL_CENTER)
+        .build()
+
+    val useCaseGroup =
+      UseCaseGroup.Builder()
+        .addUseCase(preview)
+        .addUseCase(imageCapture)
+        .setViewPort(viewPort)
+        .build()
+
+    val camera =
+      provider.bindToLifecycle(
+        lifecycleOwner,
+        config.lensFacing.toSelector(),
+        useCaseGroup,
+      )
+
+    return CameraXSessionHandle(appContext, camera, imageCapture)
+  }
+
+  private fun CameraLensFacing.toSelector(): CameraSelector =
+    when (this) {
+      CameraLensFacing.REAR -> CameraSelector.DEFAULT_BACK_CAMERA
+      CameraLensFacing.FRONT -> CameraSelector.DEFAULT_FRONT_CAMERA
+    }
+}
+
+private class CameraXSessionHandle(
+  private val appContext: Context,
+  private val camera: Camera,
+  private val imageCapture: ImageCapture,
+) : CameraSessionHandle {
+
+  override val minZoom: Float
+    get() = camera.cameraInfo.zoomState.value?.minZoomRatio ?: 1f
+
+  override val maxZoom: Float
+    get() = camera.cameraInfo.zoomState.value?.maxZoomRatio ?: 4f
+
+  override val hasFlash: Boolean
+    get() = camera.cameraInfo.hasFlashUnit()
+
+  override val exposureRange: Range<Int>
+    get() {
+      val state = camera.cameraInfo.exposureState
+      return if (state.isExposureCompensationSupported) state.exposureCompensationRange else Range(0, 0)
+    }
+
+  override val exposureStepEv: Float
+    get() = camera.cameraInfo.exposureState.exposureCompensationStep.toFloat()
+
+  override fun setFlashMode(flashMode: FlashMode) {
+    imageCapture.flashMode = flashMode.cameraXMode
+  }
+
+  override fun setTargetRotation(rotation: Int) {
+    imageCapture.targetRotation = rotation
+  }
+
+  override fun applyZoom(zoomRatio: Float) {
+    camera.cameraControl.setZoomRatio(zoomRatio.coerceIn(minZoom, maxZoom))
+  }
+
+  override fun applyExposureEv(targetEv: Float) {
     val exposureState = camera.cameraInfo.exposureState
     if (!exposureState.isExposureCompensationSupported) return
     val step = exposureState.exposureCompensationStep.toFloat()
@@ -167,19 +443,14 @@ class SheerCameraController(private val context: Context) {
     camera.cameraControl.setExposureCompensationIndex(index)
   }
 
-  fun capturePhoto(
+  override fun takePicture(
     outputOptions: ImageCapture.OutputFileOptions,
     onSuccess: (Uri?) -> Unit,
     onError: (String) -> Unit,
   ) {
-    val capture = imageCapture
-    if (capture == null) {
-      onError("Camera capture pipeline is not bound.")
-      return
-    }
-    capture.takePicture(
+    imageCapture.takePicture(
       outputOptions,
-      ContextCompat.getMainExecutor(context),
+      ContextCompat.getMainExecutor(appContext),
       object : ImageCapture.OnImageSavedCallback {
         override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
           onSuccess(outputFileResults.savedUri)
@@ -190,12 +461,5 @@ class SheerCameraController(private val context: Context) {
         }
       },
     )
-  }
-
-  fun unbind() {
-    cameraProvider?.unbindAll()
-    boundCamera = null
-    imageCapture = null
-    _bindState.value = CameraBindState.Idle
   }
 }

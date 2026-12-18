@@ -79,6 +79,7 @@ fun SheerApp(sheerViewModel: SheerViewModel = viewModel()) {
         onTimerSelected = sheerViewModel::setTimerOption,
         onAspectRatioSelected = sheerViewModel::setAspectRatio,
         onShutterClick = sheerViewModel::onShutterPressed,
+        onCancelPendingTimer = sheerViewModel::cancelPendingTimer,
         onClearStatus = sheerViewModel::clearStatusMessage,
         onOpenCollection = { navController.navigate(SheerRoutes.COLLECTION) },
         onOpenGallery = {

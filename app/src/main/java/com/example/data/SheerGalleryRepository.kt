@@ -4,50 +4,149 @@ import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.BitmapFactory
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
-import androidx.camera.core.ImageCapture
+import com.example.camera.SheerImageProcessor
+import com.example.model.AspectRatioOption
 import com.example.model.SheerPhoto
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
  * Queries and stores SHEER-captured photographs without requesting broad storage permissions.
- * Uses MediaStore Pictures/SHEER on Android 10+ and app-private storage on API 24-28.
+ * Ensures saved JPEGs match the selected viewfinder aspect ratio and report actual upright dimensions.
  */
 class SheerGalleryRepository(private val context: Context) {
 
   private val legacyPhotosDir: File
     get() = File(context.filesDir, "sheer_photos").apply { if (!exists()) mkdirs() }
 
-  fun createOutputFileOptions(presetCode: String): ImageCapture.OutputFileOptions {
-    val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-    val safeCode = presetCode.replace("-", "")
-    val displayName = "SHEER_${safeCode}_$timestamp"
+  fun createTempCaptureFile(): File =
+    File(context.cacheDir, "sheer_capture_${UUID.randomUUID()}.jpg")
 
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-      val contentValues =
-        ContentValues().apply {
-          put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
-          put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
-          put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/SHEER")
+  suspend fun finalizeCapturedPhoto(
+    tempCaptureFile: File,
+    presetCode: String,
+    targetAspectRatio: AspectRatioOption,
+  ): SheerPhoto =
+    withContext(Dispatchers.IO) {
+      val croppedTemp = File(context.cacheDir, "sheer_cropped_${UUID.randomUUID()}.jpg")
+      try {
+        val processed =
+          SheerImageProcessor.processCapturedJpeg(
+            sourceFile = tempCaptureFile,
+            outputFile = croppedTemp,
+            aspectRatioOption = targetAspectRatio,
+          )
+        val sourceToPersist = processed.outputFile
+        val timestampMs = System.currentTimeMillis()
+        val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(timestampMs))
+        val safeCode = presetCode.replace("-", "")
+        val displayName = "SHEER_${safeCode}_$timestamp"
+        val sizeBytes = sourceToPersist.length()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+          saveToMediaStoreQPlus(
+            sourceFile = sourceToPersist,
+            displayName = displayName,
+            width = processed.orientedWidth,
+            height = processed.orientedHeight,
+            sizeBytes = sizeBytes,
+            dateAddedSeconds = timestampMs / 1000L,
+          )
+        } else {
+          saveToLegacyStorage(
+            sourceFile = sourceToPersist,
+            displayName = displayName,
+            width = processed.orientedWidth,
+            height = processed.orientedHeight,
+            dateAddedSeconds = timestampMs / 1000L,
+          )
         }
-      ImageCapture.OutputFileOptions.Builder(
-          context.contentResolver,
-          MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-          contentValues,
-        )
-        .build()
-    } else {
-      val file = File(legacyPhotosDir, "$displayName.jpg")
-      ImageCapture.OutputFileOptions.Builder(file).build()
+      } finally {
+        tempCaptureFile.delete()
+        croppedTemp.delete()
+      }
     }
+
+  private fun saveToMediaStoreQPlus(
+    sourceFile: File,
+    displayName: String,
+    width: Int,
+    height: Int,
+    sizeBytes: Long,
+    dateAddedSeconds: Long,
+  ): SheerPhoto {
+    val resolver = context.contentResolver
+    val values =
+      ContentValues().apply {
+        put(MediaStore.MediaColumns.DISPLAY_NAME, "$displayName.jpg")
+        put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/SHEER")
+        if (width > 0 && height > 0) {
+          put(MediaStore.MediaColumns.WIDTH, width)
+          put(MediaStore.MediaColumns.HEIGHT, height)
+        }
+        put(MediaStore.MediaColumns.IS_PENDING, 1)
+      }
+
+    val uri =
+      resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        ?: error("Unable to create MediaStore entry for captured frame.")
+
+    try {
+      resolver.openOutputStream(uri)?.use { out ->
+        sourceFile.inputStream().use { input -> input.copyTo(out) }
+      } ?: error("Unable to open MediaStore output stream.")
+
+      val publishValues =
+        ContentValues().apply {
+          put(MediaStore.MediaColumns.IS_PENDING, 0)
+        }
+      resolver.update(uri, publishValues, null, null)
+
+      val id = runCatching { ContentUris.parseId(uri) }.getOrDefault(System.nanoTime())
+      return SheerPhoto(
+        id = id,
+        uri = uri,
+        displayName = displayName,
+        dateAddedSeconds = dateAddedSeconds,
+        width = width,
+        height = height,
+        sizeBytes = sizeBytes,
+      )
+    } catch (t: Throwable) {
+      runCatching { resolver.delete(uri, null, null) }
+      throw t
+    }
+  }
+
+  private fun saveToLegacyStorage(
+    sourceFile: File,
+    displayName: String,
+    width: Int,
+    height: Int,
+    dateAddedSeconds: Long,
+  ): SheerPhoto {
+    val destFile = File(legacyPhotosDir, "$displayName.jpg")
+    sourceFile.copyTo(destFile, overwrite = true)
+    return SheerPhoto(
+      id = destFile.absolutePath.hashCode().toLong(),
+      uri = Uri.fromFile(destFile),
+      displayName = displayName,
+      dateAddedSeconds = dateAddedSeconds,
+      width = width,
+      height = height,
+      sizeBytes = destFile.length(),
+    )
   }
 
   suspend fun loadSheerPhotos(): List<SheerPhoto> =
@@ -82,6 +181,7 @@ class SheerGalleryRepository(private val context: Context) {
         MediaStore.Images.Media.WIDTH,
         MediaStore.Images.Media.HEIGHT,
         MediaStore.Images.Media.SIZE,
+        MediaStore.Images.Media.ORIENTATION,
       )
     val selection = "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?"
     val selectionArgs = arrayOf("%Pictures/SHEER%")
@@ -103,19 +203,37 @@ class SheerGalleryRepository(private val context: Context) {
           val widthCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.WIDTH)
           val heightCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.HEIGHT)
           val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
+          val orientCol = cursor.getColumnIndex(MediaStore.Images.Media.ORIENTATION)
 
           while (cursor.moveToNext()) {
             val id = cursor.getLong(idCol)
             val contentUri =
               ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+            var width = cursor.getInt(widthCol)
+            var height = cursor.getInt(heightCol)
+            val orientationDeg = if (orientCol >= 0) cursor.getInt(orientCol) else 0
+
+            if (width <= 0 || height <= 0) {
+              val inspected = inspectUriDimensions(contentUri)
+              width = inspected.first
+              height = inspected.second
+            } else if (orientationDeg == 90 || orientationDeg == 270) {
+              val exifOrient = readUriExifOrientation(contentUri)
+              if (SheerImageProcessor.isOrientationSwapped(exifOrient)) {
+                val swapped = height to width
+                width = swapped.first
+                height = swapped.second
+              }
+            }
+
             photos.add(
               SheerPhoto(
                 id = id,
                 uri = contentUri,
                 displayName = cursor.getString(nameCol) ?: "SHEER Frame",
                 dateAddedSeconds = cursor.getLong(dateCol),
-                width = cursor.getInt(widthCol),
-                height = cursor.getInt(heightCol),
+                width = width,
+                height = height,
                 sizeBytes = cursor.getLong(sizeCol),
               ),
             )
@@ -123,6 +241,32 @@ class SheerGalleryRepository(private val context: Context) {
         }
     }
     return photos
+  }
+
+  private fun inspectUriDimensions(uri: Uri): Pair<Int, Int> {
+    return runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+          BitmapFactory.decodeStream(stream, null, bounds)
+        }
+        val orientation = readUriExifOrientation(uri)
+        SheerImageProcessor.orientedDimensions(
+          bounds.outWidth.coerceAtLeast(0),
+          bounds.outHeight.coerceAtLeast(0),
+          orientation,
+        )
+      }
+      .getOrDefault(0 to 0)
+  }
+
+  private fun readUriExifOrientation(uri: Uri): Int {
+    return runCatching {
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+          ExifInterface(stream)
+            .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+        } ?: ExifInterface.ORIENTATION_NORMAL
+      }
+      .getOrDefault(ExifInterface.ORIENTATION_NORMAL)
   }
 
   private fun queryLegacyFiles(): List<SheerPhoto> {
@@ -136,13 +280,27 @@ class SheerGalleryRepository(private val context: Context) {
     return files.mapIndexed { index, file ->
       val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
       BitmapFactory.decodeFile(file.absolutePath, bounds)
+      val exifOrientation =
+        runCatching {
+            ExifInterface(file.absolutePath)
+              .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+          }
+          .getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+      val (orientedW, orientedH) =
+        SheerImageProcessor.orientedDimensions(
+          bounds.outWidth.coerceAtLeast(0),
+          bounds.outHeight.coerceAtLeast(0),
+          exifOrientation,
+        )
+
       SheerPhoto(
         id = file.absolutePath.hashCode().toLong() + index,
         uri = Uri.fromFile(file),
         displayName = file.nameWithoutExtension,
         dateAddedSeconds = file.lastModified() / 1000L,
-        width = bounds.outWidth.coerceAtLeast(0),
-        height = bounds.outHeight.coerceAtLeast(0),
+        width = orientedW,
+        height = orientedH,
         sizeBytes = file.length(),
       )
     }

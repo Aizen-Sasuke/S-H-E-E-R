@@ -2,6 +2,7 @@ package com.example.viewmodel
 
 import android.app.Application
 import android.net.Uri
+import androidx.camera.core.ImageCapture
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.camera.CameraBindState
@@ -101,15 +102,24 @@ class SheerViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun toggleLensFacing() {
+    val state = _uiState.value
+    if (state.isCapturing) return
+    cancelPendingTimer()
     _uiState.update {
       val next =
         if (it.lensFacing == CameraLensFacing.REAR) CameraLensFacing.FRONT
         else CameraLensFacing.REAR
-      it.copy(lensFacing = next, zoomRatio = 1.0f, isFlashExpanded = false)
+      it.copy(
+        lensFacing = next,
+        zoomRatio = 1.0f,
+        exposureEv = 0.0f,
+        isFlashExpanded = false,
+      )
     }
   }
 
   fun selectPreset(preset: CameraPreset) {
+    if (_uiState.value.isCapturing) return
     viewModelScope.launch { settingsRepository.updateSelectedPresetId(preset.id) }
     _uiState.update {
       it.copy(
@@ -149,7 +159,14 @@ class SheerViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun setAspectRatio(option: AspectRatioOption) {
+    if (_uiState.value.isCapturing) return
     _uiState.update { it.copy(aspectRatio = option, activeSecondaryPanel = SecondaryPanel.NONE) }
+  }
+
+  fun cancelPendingTimer() {
+    timerJob?.cancel()
+    timerJob = null
+    _uiState.update { it.copy(countdownRemaining = null) }
   }
 
   fun onShutterPressed() {
@@ -157,8 +174,7 @@ class SheerViewModel(application: Application) : AndroidViewModel(application) {
     if (state.isCapturing || cameraBindState.value !is CameraBindState.Bound) return
 
     if (state.countdownRemaining != null) {
-      timerJob?.cancel()
-      _uiState.update { it.copy(countdownRemaining = null) }
+      cancelPendingTimer()
       return
     }
 
@@ -172,7 +188,9 @@ class SheerViewModel(application: Application) : AndroidViewModel(application) {
             delay(1000L)
           }
           _uiState.update { it.copy(countdownRemaining = null) }
-          executeCapture()
+          if (cameraBindState.value is CameraBindState.Bound) {
+            executeCapture()
+          }
         }
     } else {
       executeCapture()
@@ -180,7 +198,10 @@ class SheerViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   private fun executeCapture() {
-    val currentPreset = _uiState.value.selectedPreset
+    val snapshot = _uiState.value
+    val currentPreset = snapshot.selectedPreset
+    val captureAspect = snapshot.aspectRatio
+
     _uiState.update {
       it.copy(
         isCapturing = true,
@@ -189,19 +210,41 @@ class SheerViewModel(application: Application) : AndroidViewModel(application) {
       )
     }
 
-    val outputOptions = galleryRepository.createOutputFileOptions(currentPreset.code)
+    val tempCaptureFile = galleryRepository.createTempCaptureFile()
+    val outputOptions = ImageCapture.OutputFileOptions.Builder(tempCaptureFile).build()
+
     cameraController.capturePhoto(
       outputOptions = outputOptions,
       onSuccess = {
-        _uiState.update {
-          it.copy(
-            isCapturing = false,
-            statusMessage = "Frame saved",
-          )
+        viewModelScope.launch {
+          try {
+            val savedPhoto =
+              galleryRepository.finalizeCapturedPhoto(
+                tempCaptureFile = tempCaptureFile,
+                presetCode = currentPreset.code,
+                targetAspectRatio = captureAspect,
+              )
+            _uiState.update { state ->
+              val updated = listOf(savedPhoto) + state.photos.filterNot { it.id == savedPhoto.id }
+              state.copy(
+                isCapturing = false,
+                statusMessage = "Frame saved",
+                photos = updated,
+              )
+            }
+          } catch (t: Throwable) {
+            tempCaptureFile.delete()
+            _uiState.update {
+              it.copy(
+                isCapturing = false,
+                statusMessage = t.localizedMessage ?: "Unable to save frame",
+              )
+            }
+          }
         }
-        refreshGallery()
       },
       onError = { errorMsg ->
+        tempCaptureFile.delete()
         _uiState.update {
           it.copy(
             isCapturing = false,

@@ -13,11 +13,22 @@ enum class FlashMode(val label: String, val cameraXMode: Int) {
 enum class AspectRatioOption(
   val label: String,
   val portraitRatio: Float,
+  val portraitWidthUnits: Int,
+  val portraitHeightUnits: Int,
   val cameraXAspectRatio: Int,
 ) {
-  RATIO_4_3("4:3", 3f / 4f, AspectRatio.RATIO_4_3),
-  RATIO_1_1("1:1", 1f, AspectRatio.RATIO_4_3),
-  RATIO_16_9("16:9", 9f / 16f, AspectRatio.RATIO_16_9),
+  RATIO_4_3("4:3", 3f / 4f, 3, 4, AspectRatio.RATIO_4_3),
+  RATIO_1_1("1:1", 1f, 1, 1, AspectRatio.RATIO_4_3),
+  RATIO_16_9("16:9", 9f / 16f, 9, 16, AspectRatio.RATIO_16_9);
+
+  fun targetRatioForOrientation(isLandscape: Boolean): Float =
+    if (this == RATIO_1_1) {
+      1f
+    } else if (isLandscape) {
+      1f / portraitRatio
+    } else {
+      portraitRatio
+    }
 }
 
 enum class TimerOption(val seconds: Int, val label: String) {
