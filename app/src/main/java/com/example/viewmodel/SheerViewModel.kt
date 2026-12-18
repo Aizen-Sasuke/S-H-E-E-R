@@ -55,11 +55,21 @@ data class SheerUiState(
     get() = photos.firstOrNull()?.uri
 }
 
-class SheerViewModel(application: Application) : AndroidViewModel(application) {
+class SheerViewModel internal constructor(
+  application: Application,
+  private val settingsRepository: SheerSettingsRepository,
+  private val galleryRepository: SheerGalleryRepository,
+  val cameraController: SheerCameraController,
+  refreshOnInit: Boolean = true,
+) : AndroidViewModel(application) {
 
-  private val settingsRepository = SheerSettingsRepository(application)
-  private val galleryRepository = SheerGalleryRepository(application)
-  val cameraController = SheerCameraController(application)
+  constructor(application: Application) : this(
+    application = application,
+    settingsRepository = SheerSettingsRepository(application),
+    galleryRepository = SheerGalleryRepository(application),
+    cameraController = SheerCameraController(application),
+    refreshOnInit = true,
+  )
 
   val settings: StateFlow<SheerSettings> =
     settingsRepository.settingsFlow.stateIn(
@@ -87,7 +97,9 @@ class SheerViewModel(application: Application) : AndroidViewModel(application) {
         )
       }
     }
-    refreshGallery()
+    if (refreshOnInit) {
+      refreshGallery()
+    }
   }
 
   fun onCameraPermissionResult(granted: Boolean) {
@@ -243,7 +255,9 @@ class SheerViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
               it.copy(
                 isCapturing = false,
-                statusMessage = t.localizedMessage ?: "Unable to save frame",
+                statusMessage =
+                  t.localizedMessage?.takeIf { msg -> msg.isNotBlank() }
+                    ?: "Unable to process and save ${currentPreset.code} photo.",
               )
             }
           }

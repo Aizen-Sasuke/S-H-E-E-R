@@ -118,10 +118,11 @@ class SheerCameraReliabilityTest {
       config: CameraBindConfig,
       flashMode: FlashMode,
       imagingProfile: ImagingProfileSpec,
+      usePreviewEffect: Boolean,
       onPreviewEffectError: (Throwable) -> Unit,
     ): CameraSessionHandle {
       boundConfigs.add(config)
-      val session = FakeSessionHandle()
+      val session = FakeSessionHandle(previewEffectActive = usePreviewEffect)
       session.setFlashMode(flashMode)
       session.setImagingProfile(imagingProfile)
       sessions.add(session)

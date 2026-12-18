@@ -24,6 +24,11 @@ data class CropRect(
   val needsCrop: Boolean,
 )
 
+class ImageProcessingException(
+  message: String,
+  cause: Throwable? = null,
+) : IllegalStateException(message, cause)
+
 data class ProcessedImageResult(
   val outputFile: File,
   val orientedWidth: Int,
@@ -33,6 +38,14 @@ data class ProcessedImageResult(
   val orientationNormalized: Boolean,
 )
 
+internal interface JpegImageDecoder {
+  fun decodeBounds(file: File): Pair<Int, Int>
+
+  fun decodeFull(file: File): Bitmap?
+
+  fun decodeRegion(file: File, rect: Rect): Bitmap?
+}
+
 /**
  * Pure geometry, EXIF-aware cropping, and full-resolution imaging profile pipeline
  * so saved photos match both the viewfinder aspect ratio and selected imaging profile.
@@ -41,6 +54,19 @@ object SheerImageProcessor {
 
   private const val ASPECT_TOLERANCE = 0.015f
   private const val JPEG_SAVE_QUALITY = 95
+
+  internal object SystemJpegImageDecoder : JpegImageDecoder {
+    override fun decodeBounds(file: File): Pair<Int, Int> {
+      if (!file.exists() || file.length() <= 0L) return 0 to 0
+      val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+      BitmapFactory.decodeFile(file.absolutePath, bounds)
+      return bounds.outWidth to bounds.outHeight
+    }
+
+    override fun decodeFull(file: File): Bitmap? = BitmapFactory.decodeFile(file.absolutePath)
+
+    override fun decodeRegion(file: File, rect: Rect): Bitmap? = decodeRegionOrFallback(file, rect)
+  }
 
   fun isOrientationSwapped(exifOrientation: Int): Boolean =
     exifOrientation == ExifInterface.ORIENTATION_ROTATE_90 ||
@@ -156,17 +182,38 @@ object SheerImageProcessor {
     aspectRatioOption: AspectRatioOption,
     imagingProfile: ImagingProfileSpec = SheerImagingProfiles.Neutral,
     profileLabel: String? = null,
+  ): ProcessedImageResult =
+    processCapturedJpeg(
+      sourceFile = sourceFile,
+      outputFile = outputFile,
+      aspectRatioOption = aspectRatioOption,
+      imagingProfile = imagingProfile,
+      profileLabel = profileLabel,
+      imageDecoder = SystemJpegImageDecoder,
+    )
+
+  internal fun processCapturedJpeg(
+    sourceFile: File,
+    outputFile: File,
+    aspectRatioOption: AspectRatioOption,
+    imagingProfile: ImagingProfileSpec = SheerImagingProfiles.Neutral,
+    profileLabel: String? = null,
+    imageDecoder: JpegImageDecoder,
   ): ProcessedImageResult {
     val exif = runCatching { ExifInterface(sourceFile.absolutePath) }.getOrNull()
     val exifOrientation =
       exif?.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
         ?: ExifInterface.ORIENTATION_NORMAL
 
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeFile(sourceFile.absolutePath, bounds)
-    val rawWidth = bounds.outWidth
-    val rawHeight = bounds.outHeight
+    val needsProfile = !imagingProfile.isIdentity
+    val (rawWidth, rawHeight) = imageDecoder.decodeBounds(sourceFile)
     if (rawWidth <= 0 || rawHeight <= 0) {
+      if (needsProfile) {
+        outputFile.delete()
+        throw ImageProcessingException(
+          "Unable to decode photo for ${imagingProfile.displayName} processing.",
+        )
+      }
       return ProcessedImageResult(
         outputFile = sourceFile,
         orientedWidth = 0,
@@ -181,7 +228,6 @@ object SheerImageProcessor {
     val isLandscape = orientedW > orientedH
     val targetRatio = aspectRatioOption.targetRatioForOrientation(isLandscape)
     val cropRect = computeCenterCropRect(orientedW, orientedH, targetRatio)
-    val needsProfile = !imagingProfile.isIdentity
 
     if (!cropRect.needsCrop && !needsProfile) {
       return ProcessedImageResult(
@@ -197,43 +243,67 @@ object SheerImageProcessor {
     val decodedBitmap =
       if (cropRect.needsCrop) {
         val rawRect = mapOrientedRectToRaw(cropRect, rawWidth, rawHeight, exifOrientation)
-        decodeRegionOrFallback(sourceFile, rawRect)
+        imageDecoder.decodeRegion(sourceFile, rawRect)
       } else {
-        BitmapFactory.decodeFile(sourceFile.absolutePath)
+        imageDecoder.decodeFull(sourceFile)
       }
-        ?: return ProcessedImageResult(
-          outputFile = sourceFile,
-          orientedWidth = orientedW,
-          orientedHeight = orientedH,
-          wasCropped = false,
-          wasProfileProcessed = false,
-          orientationNormalized = false,
+    if (decodedBitmap == null) {
+      if (needsProfile) {
+        outputFile.delete()
+        throw ImageProcessingException(
+          "Unable to decode photo for ${imagingProfile.displayName} processing.",
         )
+      }
+      return ProcessedImageResult(
+        outputFile = sourceFile,
+        orientedWidth = orientedW,
+        orientedHeight = orientedH,
+        wasCropped = false,
+        wasProfileProcessed = false,
+        orientationNormalized = false,
+      )
+    }
 
     val orientedBitmap =
-      if (exifOrientation != ExifInterface.ORIENTATION_NORMAL &&
-        exifOrientation != ExifInterface.ORIENTATION_UNDEFINED
-      ) {
-        val matrix = orientationMatrix(exifOrientation)
-        val rotated =
-          Bitmap.createBitmap(
-            decodedBitmap,
-            0,
-            0,
-            decodedBitmap.width,
-            decodedBitmap.height,
-            matrix,
-            true,
-          )
-        if (rotated !== decodedBitmap) {
-          decodedBitmap.recycle()
+      try {
+        if (exifOrientation != ExifInterface.ORIENTATION_NORMAL &&
+          exifOrientation != ExifInterface.ORIENTATION_UNDEFINED
+        ) {
+          val matrix = orientationMatrix(exifOrientation)
+          val rotated =
+            Bitmap.createBitmap(
+              decodedBitmap,
+              0,
+              0,
+              decodedBitmap.width,
+              decodedBitmap.height,
+              matrix,
+              true,
+            )
+          if (rotated !== decodedBitmap) {
+            decodedBitmap.recycle()
+          }
+          rotated
+        } else {
+          decodedBitmap
         }
-        rotated
-      } else {
-        decodedBitmap
+      } catch (t: Throwable) {
+        decodedBitmap.recycle()
+        outputFile.delete()
+        if (t is ImageProcessingException) throw t
+        throw ImageProcessingException(
+          "Unable to orient photo for ${imagingProfile.displayName} processing.",
+          t,
+        )
       }
 
     var finalBitmap = orientedBitmap
+    val stagingFile =
+      File(
+        outputFile.parentFile ?: sourceFile.parentFile ?: File("."),
+        ".${outputFile.name}.${System.nanoTime()}.tmp",
+      )
+    var succeeded = false
     try {
       if (needsProfile) {
         val processedBitmap = SheerBitmapEffectProcessor.applyInPlace(orientedBitmap, imagingProfile)
@@ -243,16 +313,37 @@ object SheerImageProcessor {
         finalBitmap = processedBitmap
       }
 
-      FileOutputStream(outputFile).use { stream ->
-        finalBitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_SAVE_QUALITY, stream)
+      var compressed = false
+      FileOutputStream(stagingFile).use { stream ->
+        compressed = finalBitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_SAVE_QUALITY, stream)
+        stream.fd.sync()
       }
+      if (!compressed || !stagingFile.exists() || stagingFile.length() <= 0L) {
+        throw ImageProcessingException(
+          "Unable to encode ${imagingProfile.displayName} photo.",
+        )
+      }
+
       copySafeExifMetadata(
         source = exif,
-        targetPath = outputFile.absolutePath,
+        targetPath = stagingFile.absolutePath,
         width = finalBitmap.width,
         height = finalBitmap.height,
         profileLabel = profileLabel,
       )
+
+      if (outputFile.exists() && !outputFile.delete()) {
+        throw ImageProcessingException("Unable to replace output file for processed photo.")
+      }
+      if (!stagingFile.renameTo(outputFile)) {
+        stagingFile.copyTo(outputFile, overwrite = true)
+        stagingFile.delete()
+      }
+      if (!outputFile.exists() || outputFile.length() <= 0L) {
+        throw ImageProcessingException("Processed photo output could not be verified.")
+      }
+
+      succeeded = true
       return ProcessedImageResult(
         outputFile = outputFile,
         orientedWidth = finalBitmap.width,
@@ -261,8 +352,18 @@ object SheerImageProcessor {
         wasProfileProcessed = needsProfile,
         orientationNormalized = true,
       )
+    } catch (t: Throwable) {
+      if (t is ImageProcessingException) throw t
+      throw ImageProcessingException(
+        "Failed to process ${imagingProfile.displayName} photo.",
+        t,
+      )
     } finally {
       finalBitmap.recycle()
+      stagingFile.delete()
+      if (!succeeded) {
+        outputFile.delete()
+      }
     }
   }
 

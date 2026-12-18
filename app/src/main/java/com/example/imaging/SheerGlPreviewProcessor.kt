@@ -29,8 +29,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class SheerPreviewCameraEffect(
   val processor: SheerGlPreviewProcessor,
-  onError: (Throwable) -> Unit,
-) : CameraEffect(PREVIEW, processor.executor, processor, onError)
+) : CameraEffect(PREVIEW, processor.executor, processor, { error -> processor.notifyExternalError(error) })
 
 class SheerGlPreviewProcessor(
   initialProfile: ImagingProfileSpec,
@@ -39,11 +38,12 @@ class SheerGlPreviewProcessor(
 
   @Volatile private var currentProfile: ImagingProfileSpec = initialProfile
   private val isReleased = AtomicBoolean(false)
+  private val hasFailed = AtomicBoolean(false)
 
   private val glThread = HandlerThread("SheerGlPreview").apply { start() }
   private val glHandler = Handler(glThread.looper)
   val executor: Executor = Executor { runnable ->
-    if (!isReleased.get()) {
+    if (!isReleased.get() && glThread.isAlive) {
       glHandler.post(runnable)
     }
   }
@@ -99,105 +99,144 @@ class SheerGlPreviewProcessor(
 
   fun activeProfile(): ImagingProfileSpec = currentProfile
 
+  fun isActiveAndHealthy(): Boolean = !isReleased.get() && !hasFailed.get()
+
+  internal fun isProcessorReleased(): Boolean = isReleased.get()
+
+  internal fun hasProcessorFailed(): Boolean = hasFailed.get()
+
+  internal fun isGlThreadAlive(): Boolean = glThread.isAlive
+
+  fun notifyExternalError(error: Throwable) {
+    failAndRelease(error)
+  }
+
   override fun onInputSurface(request: SurfaceRequest) {
-    if (isReleased.get()) {
+    if (isReleased.get() || hasFailed.get()) {
       request.willNotProvideSurface()
       return
     }
-    executor.execute {
-      if (isReleased.get()) {
-        request.willNotProvideSurface()
-        return@execute
-      }
-      try {
-        ensureGlInitialized()
-        releaseInputResources()
+    val posted =
+      runCatching {
+          glHandler.post {
+            if (isReleased.get() || hasFailed.get()) {
+              request.willNotProvideSurface()
+              return@post
+            }
+            try {
+              ensureGlInitialized()
+              releaseInputResources()
 
-        val size = request.resolution
-        val st =
-          SurfaceTexture(oesTextureId).apply {
-            setDefaultBufferSize(size.width, size.height)
-            setOnFrameAvailableListener({ renderCurrentFrame() }, glHandler)
-          }
-        val surface = Surface(st)
-        inputSurfaceTexture = st
-        inputSurface = surface
+              val size = request.resolution
+              val st =
+                SurfaceTexture(oesTextureId).apply {
+                  setDefaultBufferSize(size.width, size.height)
+                  setOnFrameAvailableListener({ renderCurrentFrame() }, glHandler)
+                }
+              val surface = Surface(st)
+              inputSurfaceTexture = st
+              inputSurface = surface
 
-        request.provideSurface(surface, executor) {
-          st.setOnFrameAvailableListener(null)
-          if (inputSurfaceTexture === st) {
-            releaseInputResources()
-          } else {
-            runCatching { st.release() }
-            runCatching { surface.release() }
+              request.provideSurface(surface, executor) {
+                st.setOnFrameAvailableListener(null)
+                if (inputSurfaceTexture === st) {
+                  releaseInputResources()
+                } else {
+                  runCatching { st.release() }
+                  runCatching { surface.release() }
+                }
+              }
+            } catch (t: Throwable) {
+              request.willNotProvideSurface()
+              failAndRelease(t)
+            }
           }
         }
-      } catch (t: Throwable) {
-        request.willNotProvideSurface()
-        onProcessingError(t)
-      }
+        .getOrDefault(false)
+    if (!posted) {
+      request.willNotProvideSurface()
     }
   }
 
   override fun onOutputSurface(surfaceOutput: SurfaceOutput) {
-    if (isReleased.get()) {
+    if (isReleased.get() || hasFailed.get()) {
       surfaceOutput.close()
       return
     }
-    executor.execute {
-      if (isReleased.get()) {
-        surfaceOutput.close()
-        return@execute
-      }
-      try {
-        ensureGlInitialized()
-        closeOutputResources()
-
-        currentOutput = surfaceOutput
-        outputSize = surfaceOutput.size
-
-        val surface =
-          surfaceOutput.getSurface(executor) { event ->
-            if (event.eventCode == SurfaceOutput.Event.EVENT_REQUEST_CLOSE &&
-              currentOutput === surfaceOutput
-            ) {
+    val posted =
+      runCatching {
+          glHandler.post {
+            if (isReleased.get() || hasFailed.get()) {
+              surfaceOutput.close()
+              return@post
+            }
+            try {
+              ensureGlInitialized()
               closeOutputResources()
+
+              currentOutput = surfaceOutput
+              outputSize = surfaceOutput.size
+
+              val surface =
+                surfaceOutput.getSurface(executor) { event ->
+                  if (event.eventCode == SurfaceOutput.Event.EVENT_REQUEST_CLOSE &&
+                    currentOutput === surfaceOutput
+                  ) {
+                    closeOutputResources()
+                  }
+                }
+
+              val display = eglDisplay ?: error("EGLDisplay not initialized")
+              val config = eglConfig ?: error("Missing EGLConfig")
+              val windowSurface =
+                EGL14.eglCreateWindowSurface(
+                  display,
+                  config,
+                  surface,
+                  intArrayOf(EGL14.EGL_NONE),
+                  0,
+                )
+              if (windowSurface == null || windowSurface == EGL14.EGL_NO_SURFACE) {
+                error("eglCreateWindowSurface failed: 0x${Integer.toHexString(EGL14.eglGetError())}")
+              }
+              outputEglSurface = windowSurface
+            } catch (t: Throwable) {
+              runCatching { surfaceOutput.close() }
+              failAndRelease(t)
             }
           }
-
-        val display = eglDisplay ?: error("EGLDisplay not initialized")
-        val config = eglConfig ?: error("Missing EGLConfig")
-        val windowSurface =
-          EGL14.eglCreateWindowSurface(
-            display,
-            config,
-            surface,
-            intArrayOf(EGL14.EGL_NONE),
-            0,
-          )
-        if (windowSurface == null || windowSurface == EGL14.EGL_NO_SURFACE) {
-          error("eglCreateWindowSurface failed: 0x${Integer.toHexString(EGL14.eglGetError())}")
         }
-        outputEglSurface = windowSurface
-      } catch (t: Throwable) {
-        closeOutputResources()
-        onProcessingError(t)
-      }
+        .getOrDefault(false)
+    if (!posted) {
+      surfaceOutput.close()
     }
   }
 
   fun release() {
     if (!isReleased.compareAndSet(false, true)) return
-    glHandler.post {
+    val cleanup = Runnable {
       releaseInputResources()
       closeOutputResources()
       releaseGlResources()
       glThread.quitSafely()
     }
+    if (Thread.currentThread() === glThread) {
+      cleanup.run()
+    } else if (!glHandler.post(cleanup)) {
+      glThread.quitSafely()
+    }
+  }
+
+  private fun failAndRelease(error: Throwable) {
+    val firstFailure = hasFailed.compareAndSet(false, true)
+    release()
+    if (firstFailure) {
+      onProcessingError(error)
+    }
   }
 
   private fun renderCurrentFrame() {
-    if (isReleased.get()) return
+    if (isReleased.get() || hasFailed.get()) return
     val st = inputSurfaceTexture ?: return
     val out = currentOutput
     val eglOut = outputEglSurface
@@ -263,9 +302,13 @@ class SheerGlPreviewProcessor(
       GLES20.glDisableVertexAttribArray(aTexCoordLoc)
       GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
 
-      EGL14.eglSwapBuffers(eglDisplay, eglOut)
+      val display = eglDisplay ?: error("EGLDisplay not initialized")
+      if (!EGL14.eglSwapBuffers(display, eglOut)) {
+        val err = EGL14.eglGetError()
+        error("eglSwapBuffers failed: 0x${Integer.toHexString(err)}")
+      }
     } catch (t: Throwable) {
-      onProcessingError(t)
+      failAndRelease(t)
     }
   }
 

@@ -9,6 +9,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import com.example.camera.ImageProcessingException
+import com.example.camera.JpegImageDecoder
 import com.example.camera.SheerImageProcessor
 import com.example.imaging.ImagingProfileSpec
 import com.example.imaging.SheerImagingProfiles
@@ -27,7 +29,12 @@ import kotlinx.coroutines.withContext
  * Preserves aspect ratio, applies imaging profiles, retains profile identity,
  * and stores app-private originals for processed frames.
  */
-class SheerGalleryRepository(private val context: Context) {
+class SheerGalleryRepository internal constructor(
+  private val context: Context,
+  private val imageDecoder: JpegImageDecoder,
+) {
+
+  constructor(context: Context) : this(context, SheerImageProcessor.SystemJpegImageDecoder)
 
   private val legacyPhotosDir: File
     get() = File(context.filesDir, "sheer_photos").apply { if (!exists()) mkdirs() }
@@ -58,9 +65,18 @@ class SheerGalleryRepository(private val context: Context) {
         val safeCode = presetCode.replace("-", "")
         val displayName = "SHEER_${safeCode}_$timestamp"
 
-        if (!imagingProfile.isIdentity) {
+        if (!imagingProfile.isIdentity && tempCaptureFile.exists() && tempCaptureFile.length() > 0L) {
+          val backupFile = originalCaptureFileFor(displayName)
+          val backupTmp = File(originalsDir, ".${backupFile.name}.${System.nanoTime()}.tmp")
           runCatching {
-            tempCaptureFile.copyTo(originalCaptureFileFor(displayName), overwrite = true)
+            tempCaptureFile.copyTo(backupTmp, overwrite = true)
+            if (backupFile.exists()) backupFile.delete()
+            if (!backupTmp.renameTo(backupFile)) {
+              backupTmp.copyTo(backupFile, overwrite = true)
+              backupTmp.delete()
+            }
+          }.onFailure {
+            backupTmp.delete()
           }
         }
 
@@ -74,7 +90,21 @@ class SheerGalleryRepository(private val context: Context) {
             aspectRatioOption = targetAspectRatio,
             imagingProfile = imagingProfile,
             profileLabel = profileLabel,
+            imageDecoder = imageDecoder,
           )
+
+        if (!imagingProfile.isIdentity) {
+          if (!processed.wasProfileProcessed ||
+            processed.outputFile != croppedTemp ||
+            !croppedTemp.exists() ||
+            croppedTemp.length() <= 0L
+          ) {
+            throw ImageProcessingException(
+              "Unable to save ${imagingProfile.displayName} photo because processing did not complete.",
+            )
+          }
+        }
+
         val sourceToPersist = processed.outputFile
         val sizeBytes = sourceToPersist.length()
 
@@ -167,17 +197,34 @@ class SheerGalleryRepository(private val context: Context) {
     profileCode: String,
   ): SheerPhoto {
     val destFile = File(legacyPhotosDir, "$displayName.jpg")
-    sourceFile.copyTo(destFile, overwrite = true)
-    return SheerPhoto(
-      id = destFile.absolutePath.hashCode().toLong(),
-      uri = Uri.fromFile(destFile),
-      displayName = displayName,
-      dateAddedSeconds = dateAddedSeconds,
-      width = width,
-      height = height,
-      sizeBytes = destFile.length(),
-      profileCode = profileCode,
-    )
+    val stagingFile = File(legacyPhotosDir, ".${destFile.name}.${System.nanoTime()}.tmp")
+    var moved = false
+    try {
+      sourceFile.copyTo(stagingFile, overwrite = true)
+      if (destFile.exists() && !destFile.delete()) {
+        throw IllegalStateException("Unable to overwrite destination photo file.")
+      }
+      if (!stagingFile.renameTo(destFile)) {
+        stagingFile.copyTo(destFile, overwrite = true)
+        stagingFile.delete()
+      }
+      moved = true
+      return SheerPhoto(
+        id = destFile.absolutePath.hashCode().toLong(),
+        uri = Uri.fromFile(destFile),
+        displayName = displayName,
+        dateAddedSeconds = dateAddedSeconds,
+        width = width,
+        height = height,
+        sizeBytes = destFile.length(),
+        profileCode = profileCode,
+      )
+    } finally {
+      stagingFile.delete()
+      if (!moved) {
+        destFile.delete()
+      }
+    }
   }
 
   suspend fun loadSheerPhotos(): List<SheerPhoto> =

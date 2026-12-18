@@ -2,9 +2,13 @@ package com.example.camera
 
 import android.content.Context
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.util.Range
 import android.util.Rational
 import android.view.Surface
+import java.lang.ref.WeakReference
+import java.util.concurrent.Executor
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
@@ -94,6 +98,7 @@ internal interface CameraProviderHandle {
     config: CameraBindConfig,
     flashMode: FlashMode,
     imagingProfile: ImagingProfileSpec,
+    usePreviewEffect: Boolean = true,
     onPreviewEffectError: (Throwable) -> Unit,
   ): CameraSessionHandle
 }
@@ -112,6 +117,7 @@ internal interface CameraBackend {
  */
 class SheerCameraController internal constructor(
   private val backend: CameraBackend,
+  private val mainExecutor: Executor = defaultMainExecutor(),
 ) {
 
   constructor(context: Context) : this(CameraXBackend(context.applicationContext))
@@ -127,6 +133,9 @@ class SheerCameraController internal constructor(
   private var pendingConfig: CameraBindConfig? = null
   private var activeProvider: CameraProviderHandle? = null
   private var activeSession: CameraSessionHandle? = null
+  private var previewEffectDisabled: Boolean = false
+  private var lastLifecycleOwnerRef: WeakReference<LifecycleOwner>? = null
+  private var lastPreviewViewRef: WeakReference<PreviewView?>? = null
 
   private var observedLifecycle: Lifecycle? = null
   private val lifecycleObserver = LifecycleEventObserver { _, event ->
@@ -178,8 +187,11 @@ class SheerCameraController internal constructor(
     }
 
     attachLifecycleObserver(lifecycleOwner.lifecycle)
+    lastLifecycleOwnerRef = WeakReference(lifecycleOwner)
+    lastPreviewViewRef = WeakReference(previewView)
 
     val requestGeneration = ++bindGeneration
+    val requestedPreviewEffect = !previewEffectDisabled
     pendingConfig = config
     activeConfig = null
     activeSession?.release()
@@ -207,6 +219,8 @@ class SheerCameraController internal constructor(
           }
 
           provider.unbindAll()
+          var isBindCallInProgress = true
+          var deferredBindTimeError: Throwable? = null
           val session =
             provider.bind(
               lifecycleOwner = lifecycleOwner,
@@ -214,13 +228,21 @@ class SheerCameraController internal constructor(
               config = config,
               flashMode = latestFlashMode,
               imagingProfile = latestImagingProfile,
+              usePreviewEffect = requestedPreviewEffect,
               onPreviewEffectError = { error ->
-                if (requestGeneration == bindGeneration) {
-                  _previewEffectNotice.value =
-                    error.localizedMessage ?: "Live preview effect unavailable on this GPU."
+                if (isBindCallInProgress) {
+                  deferredBindTimeError = error
+                } else {
+                  mainExecutor.execute {
+                    handleAsyncPreviewEffectFailure(
+                      failedGeneration = requestGeneration,
+                      error = error,
+                    )
+                  }
                 }
               },
             )
+          isBindCallInProgress = false
 
           if (requestGeneration != bindGeneration) {
             session.release()
@@ -228,24 +250,28 @@ class SheerCameraController internal constructor(
             return@requestProvider
           }
 
-          activeSession = session
-          activeConfig = config
-          pendingConfig = null
+          val syncError = deferredBindTimeError
+          if (syncError != null) {
+            previewEffectDisabled = true
+            _previewEffectNotice.value =
+              syncError.localizedMessage ?: "Live preview effect unavailable on this GPU."
+            if (session.previewEffectActive) {
+              session.release()
+              val fallbackGeneration = ++bindGeneration
+              bindFallbackSessionOnProvider(
+                provider = provider,
+                lifecycleOwner = lifecycleOwner,
+                previewView = previewView,
+                config = config,
+                expectedGeneration = fallbackGeneration,
+              )
+              return@requestProvider
+            }
+          } else if (requestedPreviewEffect && !session.previewEffectActive) {
+            previewEffectDisabled = true
+          }
 
-          session.setFlashMode(latestFlashMode)
-          session.setImagingProfile(latestImagingProfile)
-          session.applyZoom(latestZoomRatio.coerceIn(session.minZoom, session.maxZoom))
-          session.applyExposureEv(latestExposureEv)
-
-          _bindState.value =
-            CameraBindState.Bound(
-              minZoom = session.minZoom,
-              maxZoom = session.maxZoom,
-              hasFlash = session.hasFlash,
-              exposureRange = session.exposureRange,
-              exposureStepEv = session.exposureStepEv,
-              previewEffectActive = session.previewEffectActive,
-            )
+          finalizeBoundSession(session, config)
         } catch (t: Throwable) {
           if (requestGeneration == bindGeneration) {
             pendingConfig = null
@@ -272,6 +298,114 @@ class SheerCameraController internal constructor(
         }
       },
     )
+  }
+
+  private fun finalizeBoundSession(session: CameraSessionHandle, config: CameraBindConfig) {
+    activeSession = session
+    activeConfig = config
+    pendingConfig = null
+
+    session.setFlashMode(latestFlashMode)
+    session.setImagingProfile(latestImagingProfile)
+    session.applyZoom(latestZoomRatio.coerceIn(session.minZoom, session.maxZoom))
+    session.applyExposureEv(latestExposureEv)
+
+    _bindState.value =
+      CameraBindState.Bound(
+        minZoom = session.minZoom,
+        maxZoom = session.maxZoom,
+        hasFlash = session.hasFlash,
+        exposureRange = session.exposureRange,
+        exposureStepEv = session.exposureStepEv,
+        previewEffectActive = session.previewEffectActive,
+      )
+  }
+
+  private fun handleAsyncPreviewEffectFailure(
+    failedGeneration: Long,
+    error: Throwable,
+  ) {
+    if (failedGeneration != bindGeneration) {
+      return
+    }
+    val currentConfig = activeConfig ?: pendingConfig
+    val currentProvider = activeProvider
+    val lifecycleOwner = lastLifecycleOwnerRef?.get()
+    val previewView = lastPreviewViewRef?.get()
+
+    previewEffectDisabled = true
+    _previewEffectNotice.value =
+      error.localizedMessage ?: "Live preview effect unavailable on this GPU."
+
+    activeSession?.release()
+    activeSession = null
+    activeConfig = null
+
+    if (lifecycleOwner == null ||
+      lifecycleOwner.lifecycle.currentState == Lifecycle.State.DESTROYED ||
+      currentConfig == null ||
+      currentProvider == null
+    ) {
+      unbind()
+      return
+    }
+
+    val fallbackGeneration = ++bindGeneration
+    pendingConfig = currentConfig
+    _bindState.value = CameraBindState.Binding
+
+    bindFallbackSessionOnProvider(
+      provider = currentProvider,
+      lifecycleOwner = lifecycleOwner,
+      previewView = previewView,
+      config = currentConfig,
+      expectedGeneration = fallbackGeneration,
+    )
+  }
+
+  private fun bindFallbackSessionOnProvider(
+    provider: CameraProviderHandle,
+    lifecycleOwner: LifecycleOwner,
+    previewView: PreviewView?,
+    config: CameraBindConfig,
+    expectedGeneration: Long,
+  ) {
+    try {
+      if (expectedGeneration != bindGeneration) return
+      if (lifecycleOwner.lifecycle.currentState == Lifecycle.State.DESTROYED) {
+        pendingConfig = null
+        _bindState.value = CameraBindState.Idle
+        return
+      }
+      provider.unbindAll()
+      val fallbackSession =
+        provider.bind(
+          lifecycleOwner = lifecycleOwner,
+          surfaceProvider = previewView?.surfaceProvider,
+          config = config,
+          flashMode = latestFlashMode,
+          imagingProfile = latestImagingProfile,
+          usePreviewEffect = false,
+          onPreviewEffectError = {},
+        )
+      if (expectedGeneration != bindGeneration) {
+        fallbackSession.release()
+        provider.unbindAll()
+        return
+      }
+      finalizeBoundSession(fallbackSession, config)
+    } catch (t: Throwable) {
+      if (expectedGeneration == bindGeneration) {
+        pendingConfig = null
+        activeConfig = null
+        activeSession?.release()
+        activeSession = null
+        _bindState.value =
+          CameraBindState.Unavailable(
+            t.localizedMessage ?: "CameraX initialization unavailable.",
+          )
+      }
+    }
   }
 
   fun setImagingProfile(profile: ImagingProfileSpec) {
@@ -320,6 +454,8 @@ class SheerCameraController internal constructor(
     activeConfig = null
     activeSession?.release()
     activeSession = null
+    lastLifecycleOwnerRef = null
+    lastPreviewViewRef = null
     observedLifecycle?.removeObserver(lifecycleObserver)
     observedLifecycle = null
     runCatching { activeProvider?.unbindAll() }
@@ -331,6 +467,14 @@ class SheerCameraController internal constructor(
     observedLifecycle?.removeObserver(lifecycleObserver)
     observedLifecycle = lifecycle
     lifecycle.addObserver(lifecycleObserver)
+  }
+}
+
+private fun defaultMainExecutor(): Executor = Executor { runnable ->
+  if (Looper.myLooper() == Looper.getMainLooper()) {
+    runnable.run()
+  } else {
+    Handler(Looper.getMainLooper()).post(runnable)
   }
 }
 
@@ -372,6 +516,7 @@ private class CameraXProviderHandle(
     config: CameraBindConfig,
     flashMode: FlashMode,
     imagingProfile: ImagingProfileSpec,
+    usePreviewEffect: Boolean,
     onPreviewEffectError: (Throwable) -> Unit,
   ): CameraSessionHandle {
     val resolutionSelector =
@@ -413,8 +558,31 @@ private class CameraXProviderHandle(
         .setTargetRotation(config.displayRotation)
         .build()
 
+    fun bindWithoutEffect(): CameraSessionHandle {
+      val preview = buildPreview()
+      val imageCapture = buildImageCapture()
+      val fallbackGroup =
+        UseCaseGroup.Builder()
+          .addUseCase(preview)
+          .addUseCase(imageCapture)
+          .setViewPort(viewPort)
+          .build()
+
+      val camera =
+        provider.bindToLifecycle(
+          lifecycleOwner,
+          config.lensFacing.toSelector(),
+          fallbackGroup,
+        )
+      return CameraXSessionHandle(appContext, camera, imageCapture, previewProcessor = null)
+    }
+
+    if (!usePreviewEffect) {
+      return bindWithoutEffect()
+    }
+
     val glProcessor = SheerGlPreviewProcessor(imagingProfile, onPreviewEffectError)
-    val previewEffect = SheerPreviewCameraEffect(glProcessor, onPreviewEffectError)
+    val previewEffect = SheerPreviewCameraEffect(glProcessor)
 
     return try {
       val preview = buildPreview()
@@ -436,26 +604,9 @@ private class CameraXProviderHandle(
       CameraXSessionHandle(appContext, camera, imageCapture, glProcessor)
     } catch (effectFailure: Throwable) {
       // Graceful GPU / CameraEffect fallback so camera remains operational on unsupported devices.
-      glProcessor.release()
-      onPreviewEffectError(effectFailure)
+      glProcessor.notifyExternalError(effectFailure)
       provider.unbindAll()
-
-      val preview = buildPreview()
-      val imageCapture = buildImageCapture()
-      val fallbackGroup =
-        UseCaseGroup.Builder()
-          .addUseCase(preview)
-          .addUseCase(imageCapture)
-          .setViewPort(viewPort)
-          .build()
-
-      val camera =
-        provider.bindToLifecycle(
-          lifecycleOwner,
-          config.lensFacing.toSelector(),
-          fallbackGroup,
-        )
-      CameraXSessionHandle(appContext, camera, imageCapture, previewProcessor = null)
+      bindWithoutEffect()
     }
   }
 
@@ -492,7 +643,7 @@ private class CameraXSessionHandle(
     get() = camera.cameraInfo.exposureState.exposureCompensationStep.toFloat()
 
   override val previewEffectActive: Boolean
-    get() = previewProcessor != null
+    get() = previewProcessor?.isActiveAndHealthy() == true
 
   override fun setFlashMode(flashMode: FlashMode) {
     imageCapture.flashMode = flashMode.cameraXMode

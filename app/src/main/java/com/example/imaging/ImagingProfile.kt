@@ -64,11 +64,20 @@ data class ImagingProfileSpec(
     get() =
       !isProcessingEnabled ||
         (monochrome == null &&
-          abs(contrast - 1.0f) < 0.001f &&
-          abs(saturation - 1.0f) < 0.001f &&
-          abs(shadowLift) < 0.001f &&
-          highlightRollOff < 0.001f &&
-          sensorNoiseAmount < 0.001f)
+          abs(contrast - 1.0f) < IDENTITY_EPSILON &&
+          abs(saturation - 1.0f) < IDENTITY_EPSILON &&
+          abs(temperature) < IDENTITY_EPSILON &&
+          abs(tint) < IDENTITY_EPSILON &&
+          abs(shadowLift) < IDENTITY_EPSILON &&
+          abs(highlightRollOff) < IDENTITY_EPSILON &&
+          abs(sensorNoiseAmount) < IDENTITY_EPSILON &&
+          abs(sharpening) < IDENTITY_EPSILON &&
+          abs(vignette) < IDENTITY_EPSILON &&
+          abs(bloom) < IDENTITY_EPSILON)
+
+  companion object {
+    private const val IDENTITY_EPSILON = 0.0001f
+  }
 }
 
 object SheerImagingProfiles {
