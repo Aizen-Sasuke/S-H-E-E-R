@@ -60,14 +60,50 @@ object SheerToneMath {
     y: Int,
     spec: ImagingProfileSpec,
   ): Triple<Float, Float, Float> {
+    val out = FloatArray(3)
+    processRgbInto(r, g, b, x, y, spec, out)
+    return Triple(out[0], out[1], out[2])
+  }
+
+  fun processRgbInto(
+    r: Float,
+    g: Float,
+    b: Float,
+    x: Int,
+    y: Int,
+    spec: ImagingProfileSpec,
+    outRgb: FloatArray,
+  ) {
+    var curR = r.coerceIn(0f, 1f)
+    var curG = g.coerceIn(0f, 1f)
+    var curB = b.coerceIn(0f, 1f)
+
     if (spec.isIdentity) {
-      return Triple(r.coerceIn(0f, 1f), g.coerceIn(0f, 1f), b.coerceIn(0f, 1f))
+      outRgb[0] = curR
+      outRgb[1] = curG
+      outRgb[2] = curB
+      return
+    }
+
+    val lutSpec = spec.lut
+    if (lutSpec != null && lutSpec.intensity > 0f) {
+      lutSpec.lut.sampleInto(curR, curG, curB, outRgb)
+      val intensity = lutSpec.intensity
+      if (intensity >= 1.0f) {
+        curR = outRgb[0]
+        curG = outRgb[1]
+        curB = outRgb[2]
+      } else {
+        curR = (curR + (outRgb[0] - curR) * intensity).coerceIn(0f, 1f)
+        curG = (curG + (outRgb[1] - curG) * intensity).coerceIn(0f, 1f)
+        curB = (curB + (outRgb[2] - curB) * intensity).coerceIn(0f, 1f)
+      }
     }
 
     val mono = spec.monochrome
     if (mono != null) {
       val (wR, wG, wB) = mono.normalized()
-      val luma = (r * wR + g * wG + b * wB).coerceIn(0f, 1f)
+      val luma = (curR * wR + curG * wG + curB * wB).coerceIn(0f, 1f)
       var tone =
         applyToneCurve(
           luminance = luma,
@@ -81,10 +117,58 @@ object SheerToneMath {
         val noise = spatialHashSigned(x, y) * spec.sensorNoiseAmount * midtoneEnvelope * blackWhiteGuard
         tone = (tone + noise).coerceIn(0f, 1f)
       }
-      return Triple(tone, tone, tone)
+      outRgb[0] = tone
+      outRgb[1] = tone
+      outRgb[2] = tone
+      return
     }
 
-    return Triple(r.coerceIn(0f, 1f), g.coerceIn(0f, 1f), b.coerceIn(0f, 1f))
+    if (abs(spec.saturation - 1.0f) >= 0.0001f) {
+      val satLuma = (0.2126f * curR + 0.7152f * curG + 0.0722f * curB).coerceIn(0f, 1f)
+      val sat = spec.saturation
+      curR = (satLuma + (curR - satLuma) * sat).coerceIn(0f, 1f)
+      curG = (satLuma + (curG - satLuma) * sat).coerceIn(0f, 1f)
+      curB = (satLuma + (curB - satLuma) * sat).coerceIn(0f, 1f)
+    }
+
+    val hasToneAdjust =
+      abs(spec.contrast - 1.0f) >= 0.0001f ||
+        abs(spec.shadowLift) >= 0.0001f ||
+        abs(spec.highlightRollOff) >= 0.0001f
+    if (hasToneAdjust) {
+      val luma = (0.2126f * curR + 0.7152f * curG + 0.0722f * curB).coerceIn(0f, 1f)
+      val targetLuma =
+        applyToneCurve(
+          luminance = luma,
+          contrast = spec.contrast,
+          shadowLift = spec.shadowLift,
+          highlightRollOff = spec.highlightRollOff,
+        )
+      if (luma > 0.0005f) {
+        val ratio = targetLuma / luma
+        curR = (curR * ratio).coerceIn(0f, 1f)
+        curG = (curG * ratio).coerceIn(0f, 1f)
+        curB = (curB * ratio).coerceIn(0f, 1f)
+      } else {
+        curR = targetLuma
+        curG = targetLuma
+        curB = targetLuma
+      }
+    }
+
+    if (spec.sensorNoiseAmount > 0f) {
+      val luma = (0.2126f * curR + 0.7152f * curG + 0.0722f * curB).coerceIn(0f, 1f)
+      val midtoneEnvelope = 0.30f + 0.70f * (1.0f - abs(2.0f * luma - 1.0f))
+      val blackWhiteGuard = (luma * 8.0f).coerceAtMost(1f) * ((1.0f - luma) * 8.0f).coerceAtMost(1f)
+      val noise = spatialHashSigned(x, y) * spec.sensorNoiseAmount * midtoneEnvelope * blackWhiteGuard
+      curR = (curR + noise).coerceIn(0f, 1f)
+      curG = (curG + noise).coerceIn(0f, 1f)
+      curB = (curB + noise).coerceIn(0f, 1f)
+    }
+
+    outRgb[0] = curR
+    outRgb[1] = curG
+    outRgb[2] = curB
   }
 
   fun processArgbPixel(
@@ -92,6 +176,7 @@ object SheerToneMath {
     x: Int,
     y: Int,
     spec: ImagingProfileSpec,
+    scratchRgb: FloatArray = FloatArray(3),
   ): Int {
     if (spec.isIdentity) return argb
     val a = (argb ushr 24) and 0xFF
@@ -99,10 +184,10 @@ object SheerToneMath {
     val g = ((argb ushr 8) and 0xFF) / 255.0f
     val b = (argb and 0xFF) / 255.0f
 
-    val (outR, outG, outB) = processRgbNormalized(r, g, b, x, y, spec)
-    val ir = (outR * 255.0f + 0.5f).toInt().coerceIn(0, 255)
-    val ig = (outG * 255.0f + 0.5f).toInt().coerceIn(0, 255)
-    val ib = (outB * 255.0f + 0.5f).toInt().coerceIn(0, 255)
+    processRgbInto(r, g, b, x, y, spec, scratchRgb)
+    val ir = (scratchRgb[0] * 255.0f + 0.5f).toInt().coerceIn(0, 255)
+    val ig = (scratchRgb[1] * 255.0f + 0.5f).toInt().coerceIn(0, 255)
+    val ib = (scratchRgb[2] * 255.0f + 0.5f).toInt().coerceIn(0, 255)
     return (a shl 24) or (ir shl 16) or (ig shl 8) or ib
   }
 }

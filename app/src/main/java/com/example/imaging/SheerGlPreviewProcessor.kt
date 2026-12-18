@@ -1,3 +1,10 @@
+/*
+ * OpenGL ES 2.0 3D LUT preview shader adapted under Apache License 2.0:
+ * - Android GPUImage (`GPUImageLookupFilter`, Copyright (C) 2018 CyberAgent, Inc., Apache-2.0):
+ *   2D tiled 3D-LUT atlas sampling, half-texel inset clamp, and dual-slice Z interpolation (`mix`).
+ * - AndroidX Media3 (`SingleColorLut`, Copyright 2022 The Android Open Source Project, Apache-2.0):
+ *   RGB cube domain normalization and LUT dimension generalization.
+ */
 package com.example.imaging
 
 import android.graphics.SurfaceTexture
@@ -24,7 +31,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * CameraX Preview CameraEffect backed by a single-pass OpenGL ES 2.0 SurfaceProcessor.
- * Runs on a dedicated GL thread, reuses EGL/shader/VBO resources across frames,
+ * Runs on a dedicated GL thread, reuses EGL/shader/VBO/LUT-texture resources across frames,
  * and applies ImagingProfileSpec changes immediately without restarting the camera.
  */
 class SheerPreviewCameraEffect(
@@ -55,13 +62,26 @@ class SheerGlPreviewProcessor(
 
   private var glProgram = 0
   private var oesTextureId = 0
+  private var lutTextureId = 0
+  private var uploadedLut: CubeLut? = null
+
   private var aPositionLoc = -1
   private var aTexCoordLoc = -1
   private var uTexMatrixLoc = -1
   private var uTextureLoc = -1
+  private var uLutTextureLoc = -1
   private var uEnabledLoc = -1
+  private var uLutEnabledLoc = -1
+  private var uLutIntensityLoc = -1
+  private var uLutSizeLoc = -1
+  private var uLutColsLoc = -1
+  private var uLutTexSizeLoc = -1
+  private var uLutDomainMinLoc = -1
+  private var uLutDomainInvRangeLoc = -1
+  private var uMonoEnabledLoc = -1
   private var uMonoWeightsLoc = -1
   private var uContrastLoc = -1
+  private var uSaturationLoc = -1
   private var uShadowLiftLoc = -1
   private var uHighlightRollOffLoc = -1
   private var uNoiseAmountLoc = -1
@@ -265,19 +285,75 @@ class SheerGlPreviewProcessor(
       GLES20.glUniformMatrix4fv(uTexMatrixLoc, 1, false, finalTexMatrix, 0)
 
       val profile = currentProfile
-      val mono = profile.monochrome
-      if (!profile.isIdentity && mono != null) {
+      val lutSpec = profile.lut
+      val activeLut = if (!profile.isIdentity && lutSpec != null && lutSpec.intensity > 0f) lutSpec else null
+
+      GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+      GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTextureId)
+      GLES20.glUniform1i(uLutTextureLoc, 1)
+
+      if (activeLut != null) {
+        val lut = activeLut.lut
+        if (uploadedLut != lut) {
+          GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
+          val lutBuffer = lut.toRgbaByteBuffer()
+          GLES20.glTexImage2D(
+            GLES20.GL_TEXTURE_2D,
+            0,
+            GLES20.GL_RGBA,
+            lut.atlasWidth,
+            lut.atlasHeight,
+            0,
+            GLES20.GL_RGBA,
+            GLES20.GL_UNSIGNED_BYTE,
+            lutBuffer,
+          )
+          uploadedLut = lut
+        }
+        GLES20.glUniform1f(uLutEnabledLoc, 1f)
+        GLES20.glUniform1f(uLutIntensityLoc, activeLut.intensity)
+        GLES20.glUniform1f(uLutSizeLoc, lut.size.toFloat())
+        GLES20.glUniform1f(uLutColsLoc, lut.gridCols.toFloat())
+        GLES20.glUniform2f(uLutTexSizeLoc, lut.atlasWidth.toFloat(), lut.atlasHeight.toFloat())
+        GLES20.glUniform3f(uLutDomainMinLoc, lut.domainMin[0], lut.domainMin[1], lut.domainMin[2])
+        GLES20.glUniform3f(
+          uLutDomainInvRangeLoc,
+          lut.domainInvRange[0],
+          lut.domainInvRange[1],
+          lut.domainInvRange[2],
+        )
+      } else {
+        GLES20.glUniform1f(uLutEnabledLoc, 0f)
+        GLES20.glUniform1f(uLutIntensityLoc, 0f)
+        GLES20.glUniform1f(uLutSizeLoc, 2f)
+        GLES20.glUniform1f(uLutColsLoc, 2f)
+        GLES20.glUniform2f(uLutTexSizeLoc, 1f, 1f)
+        GLES20.glUniform3f(uLutDomainMinLoc, 0f, 0f, 0f)
+        GLES20.glUniform3f(uLutDomainInvRangeLoc, 1f, 1f, 1f)
+      }
+
+      if (!profile.isIdentity) {
         GLES20.glUniform1f(uEnabledLoc, 1f)
-        val (wR, wG, wB) = mono.normalized()
-        GLES20.glUniform3f(uMonoWeightsLoc, wR, wG, wB)
+        val mono = profile.monochrome
+        if (mono != null) {
+          GLES20.glUniform1f(uMonoEnabledLoc, 1f)
+          val (wR, wG, wB) = mono.normalized()
+          GLES20.glUniform3f(uMonoWeightsLoc, wR, wG, wB)
+        } else {
+          GLES20.glUniform1f(uMonoEnabledLoc, 0f)
+          GLES20.glUniform3f(uMonoWeightsLoc, 0.2126f, 0.7152f, 0.0722f)
+        }
         GLES20.glUniform1f(uContrastLoc, profile.contrast)
+        GLES20.glUniform1f(uSaturationLoc, profile.saturation)
         GLES20.glUniform1f(uShadowLiftLoc, profile.shadowLift)
         GLES20.glUniform1f(uHighlightRollOffLoc, profile.highlightRollOff)
         GLES20.glUniform1f(uNoiseAmountLoc, profile.sensorNoiseAmount)
       } else {
         GLES20.glUniform1f(uEnabledLoc, 0f)
-        GLES20.glUniform3f(uMonoWeightsLoc, 0.3f, 0.59f, 0.11f)
+        GLES20.glUniform1f(uMonoEnabledLoc, 0f)
+        GLES20.glUniform3f(uMonoWeightsLoc, 0.2126f, 0.7152f, 0.0722f)
         GLES20.glUniform1f(uContrastLoc, 1.0f)
+        GLES20.glUniform1f(uSaturationLoc, 1.0f)
         GLES20.glUniform1f(uShadowLiftLoc, 0.0f)
         GLES20.glUniform1f(uHighlightRollOffLoc, 0.0f)
         GLES20.glUniform1f(uNoiseAmountLoc, 0.0f)
@@ -300,6 +376,9 @@ class SheerGlPreviewProcessor(
 
       GLES20.glDisableVertexAttribArray(aPositionLoc)
       GLES20.glDisableVertexAttribArray(aTexCoordLoc)
+      GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+      GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
+      GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
       GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
 
       val display = eglDisplay ?: error("EGLDisplay not initialized")
@@ -383,17 +462,29 @@ class SheerGlPreviewProcessor(
     aTexCoordLoc = GLES20.glGetAttribLocation(glProgram, "aTexCoord")
     uTexMatrixLoc = GLES20.glGetUniformLocation(glProgram, "uTexMatrix")
     uTextureLoc = GLES20.glGetUniformLocation(glProgram, "uTexture")
+    uLutTextureLoc = GLES20.glGetUniformLocation(glProgram, "uLutTexture")
     uEnabledLoc = GLES20.glGetUniformLocation(glProgram, "uEnabled")
+    uLutEnabledLoc = GLES20.glGetUniformLocation(glProgram, "uLutEnabled")
+    uLutIntensityLoc = GLES20.glGetUniformLocation(glProgram, "uLutIntensity")
+    uLutSizeLoc = GLES20.glGetUniformLocation(glProgram, "uLutSize")
+    uLutColsLoc = GLES20.glGetUniformLocation(glProgram, "uLutCols")
+    uLutTexSizeLoc = GLES20.glGetUniformLocation(glProgram, "uLutTexSize")
+    uLutDomainMinLoc = GLES20.glGetUniformLocation(glProgram, "uLutDomainMin")
+    uLutDomainInvRangeLoc = GLES20.glGetUniformLocation(glProgram, "uLutDomainInvRange")
+    uMonoEnabledLoc = GLES20.glGetUniformLocation(glProgram, "uMonoEnabled")
     uMonoWeightsLoc = GLES20.glGetUniformLocation(glProgram, "uMonoWeights")
     uContrastLoc = GLES20.glGetUniformLocation(glProgram, "uContrast")
+    uSaturationLoc = GLES20.glGetUniformLocation(glProgram, "uSaturation")
     uShadowLiftLoc = GLES20.glGetUniformLocation(glProgram, "uShadowLift")
     uHighlightRollOffLoc = GLES20.glGetUniformLocation(glProgram, "uHighlightRollOff")
     uNoiseAmountLoc = GLES20.glGetUniformLocation(glProgram, "uNoiseAmount")
     uResolutionLoc = GLES20.glGetUniformLocation(glProgram, "uResolution")
 
-    val textures = IntArray(1)
-    GLES20.glGenTextures(1, textures, 0)
+    val textures = IntArray(2)
+    GLES20.glGenTextures(2, textures, 0)
     oesTextureId = textures[0]
+    lutTextureId = textures[1]
+
     GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
     GLES20.glTexParameteri(
       GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
@@ -416,6 +507,34 @@ class SheerGlPreviewProcessor(
       GLES20.GL_CLAMP_TO_EDGE,
     )
     GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
+
+    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTextureId)
+    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+    GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
+    val placeholderPixel =
+      ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder()).apply {
+        put(0)
+        put(0)
+        put(0)
+        put(0xFF.toByte())
+        position(0)
+      }
+    GLES20.glTexImage2D(
+      GLES20.GL_TEXTURE_2D,
+      0,
+      GLES20.GL_RGBA,
+      1,
+      1,
+      0,
+      GLES20.GL_RGBA,
+      GLES20.GL_UNSIGNED_BYTE,
+      placeholderPixel,
+    )
+    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
+    uploadedLut = null
   }
 
   private fun makeCurrent(surface: EGLSurface) {
@@ -462,6 +581,11 @@ class SheerGlPreviewProcessor(
       runCatching { GLES20.glDeleteTextures(1, intArrayOf(oesTextureId), 0) }
       oesTextureId = 0
     }
+    if (lutTextureId != 0) {
+      runCatching { GLES20.glDeleteTextures(1, intArrayOf(lutTextureId), 0) }
+      lutTextureId = 0
+    }
+    uploadedLut = null
     if (glProgram != 0) {
       runCatching { GLES20.glDeleteProgram(glProgram) }
       glProgram = 0
@@ -546,11 +670,27 @@ class SheerGlPreviewProcessor(
     private const val FRAGMENT_SHADER =
       """
       #extension GL_OES_EGL_image_external : require
+      #ifdef GL_FRAGMENT_PRECISION_HIGH
+      precision highp float;
+      #else
       precision mediump float;
+      #endif
+
       uniform samplerExternalOES uTexture;
+      uniform sampler2D uLutTexture;
       uniform float uEnabled;
+      uniform float uLutEnabled;
+      uniform float uLutIntensity;
+      uniform float uLutSize;
+      uniform float uLutCols;
+      uniform vec2 uLutTexSize;
+      uniform vec3 uLutDomainMin;
+      uniform vec3 uLutDomainInvRange;
+
+      uniform float uMonoEnabled;
       uniform vec3 uMonoWeights;
       uniform float uContrast;
+      uniform float uSaturation;
       uniform float uShadowLift;
       uniform float uHighlightRollOff;
       uniform float uNoiseAmount;
@@ -562,35 +702,95 @@ class SheerGlPreviewProcessor(
         return h * 2.0 - 1.0;
       }
 
+      float applyToneCurve(float luminance, float contrast, float shadowLift, float highlightRollOff) {
+        float y = clamp(luminance, 0.0, 1.0);
+        float tone = (y - 0.48) * contrast + 0.48;
+        if (tone < 0.20) {
+          float under = 0.20 - tone;
+          tone = 0.20 - (under / (1.0 + 1.50 * under));
+        }
+        if (tone > 0.65 && highlightRollOff > 0.0) {
+          float over = tone - 0.65;
+          tone = 0.65 + (over / (1.0 + highlightRollOff * over));
+        }
+        if (shadowLift != 0.0) {
+          float clamped = clamp(tone, 0.0, 1.0);
+          float shadowMask = (1.0 - clamped) * (1.0 - clamped) * min(clamped * 3.0, 1.0);
+          tone += shadowLift * shadowMask;
+        }
+        return clamp(tone, 0.0, 1.0);
+      }
+
+      vec3 sampleLut3D(vec3 rgb) {
+        vec3 norm = clamp((rgb - uLutDomainMin) * uLutDomainInvRange, 0.0, 1.0);
+        float maxIndex = uLutSize - 1.0;
+        float blueCoord = norm.b * maxIndex;
+        float slice0 = floor(blueCoord);
+        float slice1 = min(slice0 + 1.0, maxIndex);
+        float sliceFrac = blueCoord - slice0;
+
+        vec2 quad0 = vec2(mod(slice0, uLutCols), floor(slice0 / uLutCols));
+        vec2 quad1 = vec2(mod(slice1, uLutCols), floor(slice1 / uLutCols));
+
+        vec2 uv0 = (quad0 * uLutSize + 0.5 + norm.rg * maxIndex) / uLutTexSize;
+        vec2 uv1 = (quad1 * uLutSize + 0.5 + norm.rg * maxIndex) / uLutTexSize;
+
+        vec3 col0 = texture2D(uLutTexture, uv0).rgb;
+        vec3 col1 = texture2D(uLutTexture, uv1).rgb;
+        return clamp(mix(col0, col1, sliceFrac), 0.0, 1.0);
+      }
+
       void main() {
         vec4 src = texture2D(uTexture, vTexCoord);
         if (uEnabled < 0.5) {
           gl_FragColor = src;
           return;
         }
-        float luma = clamp(dot(src.rgb, uMonoWeights), 0.0, 1.0);
-        float tone = (luma - 0.48) * uContrast + 0.48;
-        if (tone < 0.20) {
-          float under = 0.20 - tone;
-          tone = 0.20 - (under / (1.0 + 1.50 * under));
+        vec3 color = clamp(src.rgb, 0.0, 1.0);
+
+        if (uLutEnabled > 0.5 && uLutIntensity > 0.0) {
+          vec3 lutColor = sampleLut3D(color);
+          color = clamp(mix(color, lutColor, uLutIntensity), 0.0, 1.0);
         }
-        if (tone > 0.65 && uHighlightRollOff > 0.0) {
-          float over = tone - 0.65;
-          tone = 0.65 + (over / (1.0 + uHighlightRollOff * over));
+
+        if (uMonoEnabled > 0.5) {
+          float luma = clamp(dot(color, uMonoWeights), 0.0, 1.0);
+          float tone = applyToneCurve(luma, uContrast, uShadowLift, uHighlightRollOff);
+          if (uNoiseAmount > 0.0) {
+            float midtoneEnv = 0.30 + 0.70 * (1.0 - abs(2.0 * tone - 1.0));
+            float guard = min(tone * 8.0, 1.0) * min((1.0 - tone) * 8.0, 1.0);
+            vec2 pixelCoord = floor(vTexCoord * uResolution);
+            tone = clamp(tone + hashSigned(pixelCoord) * uNoiseAmount * midtoneEnv * guard, 0.0, 1.0);
+          }
+          gl_FragColor = vec4(tone, tone, tone, src.a);
+          return;
         }
-        if (uShadowLift != 0.0) {
-          float clamped = clamp(tone, 0.0, 1.0);
-          float shadowMask = (1.0 - clamped) * (1.0 - clamped) * min(clamped * 3.0, 1.0);
-          tone += uShadowLift * shadowMask;
+
+        if (abs(uSaturation - 1.0) >= 0.0001) {
+          float satLuma = clamp(dot(color, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+          color = clamp(mix(vec3(satLuma), color, uSaturation), 0.0, 1.0);
         }
-        tone = clamp(tone, 0.0, 1.0);
+
+        if (abs(uContrast - 1.0) >= 0.0001 || abs(uShadowLift) >= 0.0001 || abs(uHighlightRollOff) >= 0.0001) {
+          float luma = clamp(dot(color, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+          float targetLuma = applyToneCurve(luma, uContrast, uShadowLift, uHighlightRollOff);
+          if (luma > 0.0005) {
+            color = clamp(color * (targetLuma / luma), 0.0, 1.0);
+          } else {
+            color = vec3(targetLuma);
+          }
+        }
+
         if (uNoiseAmount > 0.0) {
-          float midtoneEnv = 0.30 + 0.70 * (1.0 - abs(2.0 * tone - 1.0));
-          float guard = min(tone * 8.0, 1.0) * min((1.0 - tone) * 8.0, 1.0);
+          float luma = clamp(dot(color, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+          float midtoneEnv = 0.30 + 0.70 * (1.0 - abs(2.0 * luma - 1.0));
+          float guard = min(luma * 8.0, 1.0) * min((1.0 - luma) * 8.0, 1.0);
           vec2 pixelCoord = floor(vTexCoord * uResolution);
-          tone = clamp(tone + hashSigned(pixelCoord) * uNoiseAmount * midtoneEnv * guard, 0.0, 1.0);
+          float noise = hashSigned(pixelCoord) * uNoiseAmount * midtoneEnv * guard;
+          color = clamp(color + vec3(noise), 0.0, 1.0);
         }
-        gl_FragColor = vec4(tone, tone, tone, src.a);
+
+        gl_FragColor = vec4(color, src.a);
       }
       """
   }

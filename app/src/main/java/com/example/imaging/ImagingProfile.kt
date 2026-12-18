@@ -26,6 +26,17 @@ data class MonochromeResponse(
   }
 }
 
+data class LutGradeSpec(
+  val lut: CubeLut,
+  val intensity: Float = 1.0f,
+) {
+  init {
+    require(intensity.isFinite() && intensity in 0.0f..1.0f) {
+      "LUT intensity must be in 0.0..1.0 (was $intensity)"
+    }
+  }
+}
+
 data class ImagingProfileSpec(
   val id: String,
   val displayName: String,
@@ -41,6 +52,7 @@ data class ImagingProfileSpec(
   val sharpening: Float = 0.0f,
   val vignette: Float = 0.0f,
   val bloom: Float = 0.0f,
+  val lut: LutGradeSpec? = null,
 ) {
   init {
     require(id.isNotBlank()) { "Imaging profile id must not be blank" }
@@ -63,7 +75,8 @@ data class ImagingProfileSpec(
   val isIdentity: Boolean
     get() =
       !isProcessingEnabled ||
-        (monochrome == null &&
+        ((lut == null || lut.intensity < IDENTITY_EPSILON) &&
+          monochrome == null &&
           abs(contrast - 1.0f) < IDENTITY_EPSILON &&
           abs(saturation - 1.0f) < IDENTITY_EPSILON &&
           abs(temperature) < IDENTITY_EPSILON &&

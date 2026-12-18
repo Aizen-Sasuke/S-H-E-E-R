@@ -23,10 +23,11 @@ object SheerBitmapEffectProcessor {
     if (width <= 0 || height <= 0) return target
 
     val rowBuffer = IntArray(width)
+    val scratchRgb = FloatArray(3)
     for (y in 0 until height) {
       target.getPixels(rowBuffer, 0, width, 0, y, width, 1)
       for (x in 0 until width) {
-        rowBuffer[x] = SheerToneMath.processArgbPixel(rowBuffer[x], x, y, profile)
+        rowBuffer[x] = SheerToneMath.processArgbPixel(rowBuffer[x], x, y, profile, scratchRgb)
       }
       target.setPixels(rowBuffer, 0, width, 0, y, width, 1)
     }
