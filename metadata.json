@@ -1,0 +1,6 @@
+{
+  "name": "SHEER",
+  "description": "SHEER — Minimalist editorial digital camera application. Photography, without the perfection.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

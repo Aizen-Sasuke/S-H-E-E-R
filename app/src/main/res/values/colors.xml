@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="sheer_primary_graphite">#FF202226</color>
+    <color name="sheer_deep_graphite">#FF161719</color>
+    <color name="sheer_warm_ivory">#FFF2EDE2</color>
+    <color name="sheer_ivory_shade">#FFD9D3C8</color>
+    <color name="sheer_slate">#FF34373D</color>
+    <color name="sheer_muted_grey">#FF85847F</color>
+    <color name="sheer_champagne">#FFB8AA96</color>
+</resources>

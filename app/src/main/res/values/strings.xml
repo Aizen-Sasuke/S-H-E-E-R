@@ -1,0 +1,89 @@
+<resources>
+    <string name="app_name">SHEER</string>
+    <string name="brand_wordmark">S H E E R</string>
+    <string name="brand_monogram">SH.</string>
+    <string name="brand_tagline">Photography, without the perfection.</string>
+
+    <!-- Navigation & Screens -->
+    <string name="screen_camera">Camera</string>
+    <string name="screen_collection">Collection</string>
+    <string name="screen_gallery">Gallery</string>
+    <string name="screen_photo_viewer">Frame</string>
+    <string name="screen_settings">Settings</string>
+
+    <!-- Camera Controls & Content Descriptions -->
+    <string name="cd_shutter">Capture photo</string>
+    <string name="cd_switch_camera">Switch front or rear camera</string>
+    <string name="cd_flash_mode">Flash mode: %1$s</string>
+    <string name="cd_settings">Open settings</string>
+    <string name="cd_collection">Open camera collection</string>
+    <string name="cd_gallery_thumbnail">Open latest captured photo</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_delete_photo">Delete frame</string>
+    <string name="cd_share_photo">Share frame</string>
+    <string name="cd_grid_overlay">Toggle rule of thirds grid</string>
+    <string name="cd_preset_item">Camera profile %1$s</string>
+
+    <!-- Flash Modes -->
+    <string name="flash_off">OFF</string>
+    <string name="flash_auto">AUTO</string>
+    <string name="flash_on">ON</string>
+
+    <!-- Secondary Controls -->
+    <string name="control_zoom">ZOOM</string>
+    <string name="control_ev">EV</string>
+    <string name="control_timer">TIMER</string>
+    <string name="control_ratio">RATIO</string>
+    <string name="timer_off">OFF</string>
+    <string name="timer_3s">3s</string>
+    <string name="timer_10s">10s</string>
+
+    <!-- Camera Permission & Viewfinder States -->
+    <string name="permission_camera_title">Camera access required</string>
+    <string name="permission_camera_body">SHEER needs access to your device camera to render the live optical viewfinder and capture frames.</string>
+    <string name="permission_camera_action">Enable camera</string>
+    <string name="camera_placeholder_title">CameraX viewfinder ready</string>
+    <string name="camera_placeholder_body">Hardware camera stream is unavailable in this environment. CameraX PreviewView and ImageCapture bindings remain active for physical devices.</string>
+    <string name="camera_binding_status">Initializing viewfinder</string>
+    <string name="capture_saved_notice">Frame saved</string>
+    <string name="capture_error_notice">Unable to capture frame: %1$s</string>
+
+    <!-- Camera Collection -->
+    <string name="collection_title">Camera Collection</string>
+    <string name="collection_subtitle">Virtual film profiles and optical tonalities.</string>
+    <string name="collection_active_badge">ACTIVE</string>
+    <string name="collection_select_action">Load profile</string>
+
+    <!-- Gallery & Viewer -->
+    <string name="gallery_title">Gallery</string>
+    <string name="gallery_empty_title">No frames yet</string>
+    <string name="gallery_empty_body">Frames captured with SHEER appear here automatically.</string>
+    <string name="gallery_return_camera">Return to camera</string>
+    <string name="gallery_count_singular">1 frame</string>
+    <string name="gallery_count_plural">%1$d frames</string>
+    <string name="viewer_delete_title">Delete this frame?</string>
+    <string name="viewer_delete_message">This permanently removes the photograph from your device storage.</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_confirm">Confirm</string>
+    <string name="action_done">Done</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_section_viewfinder">Viewfinder</string>
+    <string name="settings_section_capture">Capture &amp; Tactile</string>
+    <string name="settings_section_gallery">Gallery Surface</string>
+    <string name="settings_section_about">About</string>
+
+    <string name="settings_grid_title">Composition grid</string>
+    <string name="settings_grid_subtitle">Subtle rule-of-thirds guide in the viewfinder</string>
+    <string name="settings_haptics_title">Tactile shutter haptics</string>
+    <string name="settings_haptics_subtitle">Physical vibration pulse on shutter release</string>
+    <string name="settings_aspect_title">Default aspect ratio</string>
+    <string name="settings_aspect_subtitle">Applied on launch and profile switch</string>
+    <string name="settings_ivory_gallery_title">Warm ivory gallery surface</string>
+    <string name="settings_ivory_gallery_subtitle">Editorial paper surface for reviewing frames</string>
+    <string name="settings_shutter_flash_title">Shutter blink feedback</string>
+    <string name="settings_shutter_flash_subtitle">Brief exposure blink on capture</string>
+    <string name="settings_about_version">Version 1.0 • Native CameraX</string>
+</resources>
