@@ -18,6 +18,8 @@ import com.example.camera.CameraProviderHandle
 import com.example.camera.CameraSessionHandle
 import com.example.camera.SheerCameraController
 import com.example.camera.SheerImageProcessor
+import com.example.imaging.ImagingProfileSpec
+import com.example.imaging.SheerImagingProfiles
 import com.example.model.AspectRatioOption
 import com.example.model.CameraLensFacing
 import com.example.model.FlashMode
@@ -53,11 +55,14 @@ class SheerCameraReliabilityTest {
     override val hasFlash: Boolean = true,
     override val exposureRange: Range<Int> = Range(-4, 4),
     override val exposureStepEv: Float = 0.5f,
+    override val previewEffectActive: Boolean = true,
   ) : CameraSessionHandle {
     var lastFlashMode: FlashMode? = null
     var lastRotation: Int? = null
     var lastZoom: Float? = null
     var lastExposureEv: Float? = null
+    var lastImagingProfile: ImagingProfileSpec? = null
+    var releasedCount = 0
     var takePictureCount = 0
 
     override fun setFlashMode(flashMode: FlashMode) {
@@ -74,6 +79,14 @@ class SheerCameraReliabilityTest {
 
     override fun applyExposureEv(targetEv: Float) {
       lastExposureEv = targetEv
+    }
+
+    override fun setImagingProfile(profile: ImagingProfileSpec) {
+      lastImagingProfile = profile
+    }
+
+    override fun release() {
+      releasedCount++
     }
 
     override fun takePicture(
@@ -104,10 +117,13 @@ class SheerCameraReliabilityTest {
       surfaceProvider: Preview.SurfaceProvider?,
       config: CameraBindConfig,
       flashMode: FlashMode,
+      imagingProfile: ImagingProfileSpec,
+      onPreviewEffectError: (Throwable) -> Unit,
     ): CameraSessionHandle {
       boundConfigs.add(config)
       val session = FakeSessionHandle()
       session.setFlashMode(flashMode)
+      session.setImagingProfile(imagingProfile)
       sessions.add(session)
       return session
     }

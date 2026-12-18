@@ -7,6 +7,9 @@ import android.graphics.Matrix
 import android.graphics.Rect
 import android.media.ExifInterface
 import android.os.Build
+import com.example.imaging.ImagingProfileSpec
+import com.example.imaging.SheerBitmapEffectProcessor
+import com.example.imaging.SheerImagingProfiles
 import com.example.model.AspectRatioOption
 import java.io.File
 import java.io.FileOutputStream
@@ -26,12 +29,13 @@ data class ProcessedImageResult(
   val orientedWidth: Int,
   val orientedHeight: Int,
   val wasCropped: Boolean,
+  val wasProfileProcessed: Boolean,
   val orientationNormalized: Boolean,
 )
 
 /**
- * Pure geometry and EXIF-aware cropping pipeline so saved photos match the viewfinder aspect ratio
- * across 4:3, 1:1, and 16:9 without stretching or unnecessary re-encoding.
+ * Pure geometry, EXIF-aware cropping, and full-resolution imaging profile pipeline
+ * so saved photos match both the viewfinder aspect ratio and selected imaging profile.
  */
 object SheerImageProcessor {
 
@@ -143,14 +147,15 @@ object SheerImageProcessor {
     }
 
   /**
-   * Ensures [sourceFile] matches [aspectRatioOption] in its oriented orientation.
-   * If the image already matches within tolerance, returns [sourceFile] untouched with zero re-encoding.
-   * Otherwise center-crops to the exact aspect ratio, normalizes orientation, and writes to [outputFile].
+   * Ensures [sourceFile] matches [aspectRatioOption] and [imagingProfile].
+   * If neither cropping nor profile processing is needed, returns [sourceFile] untouched with zero re-encoding.
    */
   fun processCapturedJpeg(
     sourceFile: File,
     outputFile: File,
     aspectRatioOption: AspectRatioOption,
+    imagingProfile: ImagingProfileSpec = SheerImagingProfiles.Neutral,
+    profileLabel: String? = null,
   ): ProcessedImageResult {
     val exif = runCatching { ExifInterface(sourceFile.absolutePath) }.getOrNull()
     val exifOrientation =
@@ -167,6 +172,7 @@ object SheerImageProcessor {
         orientedWidth = 0,
         orientedHeight = 0,
         wasCropped = false,
+        wasProfileProcessed = false,
         orientationNormalized = false,
       )
     }
@@ -175,67 +181,84 @@ object SheerImageProcessor {
     val isLandscape = orientedW > orientedH
     val targetRatio = aspectRatioOption.targetRatioForOrientation(isLandscape)
     val cropRect = computeCenterCropRect(orientedW, orientedH, targetRatio)
+    val needsProfile = !imagingProfile.isIdentity
 
-    if (!cropRect.needsCrop) {
+    if (!cropRect.needsCrop && !needsProfile) {
       return ProcessedImageResult(
         outputFile = sourceFile,
         orientedWidth = orientedW,
         orientedHeight = orientedH,
         wasCropped = false,
+        wasProfileProcessed = false,
         orientationNormalized = false,
       )
     }
 
-    val rawRect = mapOrientedRectToRaw(cropRect, rawWidth, rawHeight, exifOrientation)
-    val regionBitmap = decodeRegionOrFallback(sourceFile, rawRect)
-      ?: return ProcessedImageResult(
-        outputFile = sourceFile,
-        orientedWidth = orientedW,
-        orientedHeight = orientedH,
-        wasCropped = false,
-        orientationNormalized = false,
-      )
+    val decodedBitmap =
+      if (cropRect.needsCrop) {
+        val rawRect = mapOrientedRectToRaw(cropRect, rawWidth, rawHeight, exifOrientation)
+        decodeRegionOrFallback(sourceFile, rawRect)
+      } else {
+        BitmapFactory.decodeFile(sourceFile.absolutePath)
+      }
+        ?: return ProcessedImageResult(
+          outputFile = sourceFile,
+          orientedWidth = orientedW,
+          orientedHeight = orientedH,
+          wasCropped = false,
+          wasProfileProcessed = false,
+          orientationNormalized = false,
+        )
 
-    val finalBitmap =
+    val orientedBitmap =
       if (exifOrientation != ExifInterface.ORIENTATION_NORMAL &&
         exifOrientation != ExifInterface.ORIENTATION_UNDEFINED
       ) {
         val matrix = orientationMatrix(exifOrientation)
         val rotated =
           Bitmap.createBitmap(
-            regionBitmap,
+            decodedBitmap,
             0,
             0,
-            regionBitmap.width,
-            regionBitmap.height,
+            decodedBitmap.width,
+            decodedBitmap.height,
             matrix,
             true,
           )
-        if (rotated !== regionBitmap) {
-          regionBitmap.recycle()
+        if (rotated !== decodedBitmap) {
+          decodedBitmap.recycle()
         }
         rotated
       } else {
-        regionBitmap
+        decodedBitmap
       }
 
+    var finalBitmap = orientedBitmap
     try {
+      if (needsProfile) {
+        val processedBitmap = SheerBitmapEffectProcessor.applyInPlace(orientedBitmap, imagingProfile)
+        if (processedBitmap !== orientedBitmap) {
+          orientedBitmap.recycle()
+        }
+        finalBitmap = processedBitmap
+      }
+
       FileOutputStream(outputFile).use { stream ->
         finalBitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_SAVE_QUALITY, stream)
       }
-      if (exif != null) {
-        copySafeExifMetadata(
-          source = exif,
-          targetPath = outputFile.absolutePath,
-          width = finalBitmap.width,
-          height = finalBitmap.height,
-        )
-      }
+      copySafeExifMetadata(
+        source = exif,
+        targetPath = outputFile.absolutePath,
+        width = finalBitmap.width,
+        height = finalBitmap.height,
+        profileLabel = profileLabel,
+      )
       return ProcessedImageResult(
         outputFile = outputFile,
         orientedWidth = finalBitmap.width,
         orientedHeight = finalBitmap.height,
-        wasCropped = true,
+        wasCropped = cropRect.needsCrop,
+        wasProfileProcessed = needsProfile,
         orientationNormalized = true,
       )
     } finally {
@@ -276,30 +299,37 @@ object SheerImageProcessor {
   }
 
   private fun copySafeExifMetadata(
-    source: ExifInterface,
+    source: ExifInterface?,
     targetPath: String,
     width: Int,
     height: Int,
+    profileLabel: String?,
   ) {
     runCatching {
       val dest = ExifInterface(targetPath)
-      val tags =
-        listOf(
-          ExifInterface.TAG_MAKE,
-          ExifInterface.TAG_MODEL,
-          ExifInterface.TAG_DATETIME,
-          ExifInterface.TAG_EXPOSURE_TIME,
-          ExifInterface.TAG_F_NUMBER,
-          ExifInterface.TAG_ISO_SPEED_RATINGS,
-          ExifInterface.TAG_FOCAL_LENGTH,
-          ExifInterface.TAG_FLASH,
-          ExifInterface.TAG_WHITE_BALANCE,
-        )
-      tags.forEach { tag ->
-        val value = source.getAttribute(tag)
-        if (!value.isNullOrEmpty()) {
-          dest.setAttribute(tag, value)
+      if (source != null) {
+        val tags =
+          listOf(
+            ExifInterface.TAG_MAKE,
+            ExifInterface.TAG_MODEL,
+            ExifInterface.TAG_DATETIME,
+            ExifInterface.TAG_EXPOSURE_TIME,
+            ExifInterface.TAG_F_NUMBER,
+            ExifInterface.TAG_ISO_SPEED_RATINGS,
+            ExifInterface.TAG_FOCAL_LENGTH,
+            ExifInterface.TAG_FLASH,
+            ExifInterface.TAG_WHITE_BALANCE,
+          )
+        tags.forEach { tag ->
+          val value = source.getAttribute(tag)
+          if (!value.isNullOrEmpty()) {
+            dest.setAttribute(tag, value)
+          }
         }
+      }
+      if (!profileLabel.isNullOrBlank()) {
+        dest.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, profileLabel)
+        dest.setAttribute(ExifInterface.TAG_SOFTWARE, "SHEER")
       }
       dest.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
       dest.setAttribute(ExifInterface.TAG_IMAGE_WIDTH, width.toString())

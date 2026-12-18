@@ -9,6 +9,7 @@ import com.example.camera.CameraBindState
 import com.example.camera.SheerCameraController
 import com.example.data.SheerGalleryRepository
 import com.example.data.SheerSettingsRepository
+import com.example.imaging.SheerImagingProfiles
 import com.example.model.AspectRatioOption
 import com.example.model.CameraLensFacing
 import com.example.model.CameraPreset
@@ -78,6 +79,7 @@ class SheerViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch {
       val initialSettings = settingsRepository.settingsFlow.first()
       val initialPreset = settingsRepository.selectedPresetIdFlow.first()
+      cameraController.setImagingProfile(SheerImagingProfiles.forPresetId(initialPreset))
       _uiState.update {
         it.copy(
           aspectRatio = initialSettings.defaultAspectRatio,
@@ -120,6 +122,7 @@ class SheerViewModel(application: Application) : AndroidViewModel(application) {
 
   fun selectPreset(preset: CameraPreset) {
     if (_uiState.value.isCapturing) return
+    cameraController.setImagingProfile(SheerImagingProfiles.forPresetId(preset.id))
     viewModelScope.launch { settingsRepository.updateSelectedPresetId(preset.id) }
     _uiState.update {
       it.copy(
@@ -201,6 +204,7 @@ class SheerViewModel(application: Application) : AndroidViewModel(application) {
     val snapshot = _uiState.value
     val currentPreset = snapshot.selectedPreset
     val captureAspect = snapshot.aspectRatio
+    val captureProfile = SheerImagingProfiles.forPresetId(currentPreset.id)
 
     _uiState.update {
       it.copy(
@@ -222,7 +226,9 @@ class SheerViewModel(application: Application) : AndroidViewModel(application) {
               galleryRepository.finalizeCapturedPhoto(
                 tempCaptureFile = tempCaptureFile,
                 presetCode = currentPreset.code,
+                presetName = currentPreset.name,
                 targetAspectRatio = captureAspect,
+                imagingProfile = captureProfile,
               )
             _uiState.update { state ->
               val updated = listOf(savedPhoto) + state.photos.filterNot { it.id == savedPhoto.id }

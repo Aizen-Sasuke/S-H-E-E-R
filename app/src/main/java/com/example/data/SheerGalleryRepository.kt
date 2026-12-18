@@ -10,6 +10,8 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import com.example.camera.SheerImageProcessor
+import com.example.imaging.ImagingProfileSpec
+import com.example.imaging.SheerImagingProfiles
 import com.example.model.AspectRatioOption
 import com.example.model.SheerPhoto
 import java.io.File
@@ -22,35 +24,58 @@ import kotlinx.coroutines.withContext
 
 /**
  * Queries and stores SHEER-captured photographs without requesting broad storage permissions.
- * Ensures saved JPEGs match the selected viewfinder aspect ratio and report actual upright dimensions.
+ * Preserves aspect ratio, applies imaging profiles, retains profile identity,
+ * and stores app-private originals for processed frames.
  */
 class SheerGalleryRepository(private val context: Context) {
 
   private val legacyPhotosDir: File
     get() = File(context.filesDir, "sheer_photos").apply { if (!exists()) mkdirs() }
 
+  private val originalsDir: File
+    get() = File(context.filesDir, "sheer_originals").apply { if (!exists()) mkdirs() }
+
   fun createTempCaptureFile(): File =
     File(context.cacheDir, "sheer_capture_${UUID.randomUUID()}.jpg")
+
+  fun originalCaptureFileFor(displayName: String): File {
+    val baseName = displayName.substringBeforeLast('.')
+    return File(originalsDir, "$baseName.jpg")
+  }
 
   suspend fun finalizeCapturedPhoto(
     tempCaptureFile: File,
     presetCode: String,
+    presetName: String = "",
     targetAspectRatio: AspectRatioOption,
+    imagingProfile: ImagingProfileSpec = SheerImagingProfiles.Neutral,
   ): SheerPhoto =
     withContext(Dispatchers.IO) {
-      val croppedTemp = File(context.cacheDir, "sheer_cropped_${UUID.randomUUID()}.jpg")
+      val croppedTemp = File(context.cacheDir, "sheer_processed_${UUID.randomUUID()}.jpg")
       try {
+        val timestampMs = System.currentTimeMillis()
+        val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(timestampMs))
+        val safeCode = presetCode.replace("-", "")
+        val displayName = "SHEER_${safeCode}_$timestamp"
+
+        if (!imagingProfile.isIdentity) {
+          runCatching {
+            tempCaptureFile.copyTo(originalCaptureFileFor(displayName), overwrite = true)
+          }
+        }
+
+        val profileLabel =
+          if (presetName.isNotBlank()) "SHEER $presetCode $presetName" else "SHEER $presetCode"
+
         val processed =
           SheerImageProcessor.processCapturedJpeg(
             sourceFile = tempCaptureFile,
             outputFile = croppedTemp,
             aspectRatioOption = targetAspectRatio,
+            imagingProfile = imagingProfile,
+            profileLabel = profileLabel,
           )
         val sourceToPersist = processed.outputFile
-        val timestampMs = System.currentTimeMillis()
-        val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(timestampMs))
-        val safeCode = presetCode.replace("-", "")
-        val displayName = "SHEER_${safeCode}_$timestamp"
         val sizeBytes = sourceToPersist.length()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -61,6 +86,7 @@ class SheerGalleryRepository(private val context: Context) {
             height = processed.orientedHeight,
             sizeBytes = sizeBytes,
             dateAddedSeconds = timestampMs / 1000L,
+            profileCode = presetCode,
           )
         } else {
           saveToLegacyStorage(
@@ -69,6 +95,7 @@ class SheerGalleryRepository(private val context: Context) {
             width = processed.orientedWidth,
             height = processed.orientedHeight,
             dateAddedSeconds = timestampMs / 1000L,
+            profileCode = presetCode,
           )
         }
       } finally {
@@ -84,6 +111,7 @@ class SheerGalleryRepository(private val context: Context) {
     height: Int,
     sizeBytes: Long,
     dateAddedSeconds: Long,
+    profileCode: String,
   ): SheerPhoto {
     val resolver = context.contentResolver
     val values =
@@ -122,6 +150,7 @@ class SheerGalleryRepository(private val context: Context) {
         width = width,
         height = height,
         sizeBytes = sizeBytes,
+        profileCode = profileCode,
       )
     } catch (t: Throwable) {
       runCatching { resolver.delete(uri, null, null) }
@@ -135,6 +164,7 @@ class SheerGalleryRepository(private val context: Context) {
     width: Int,
     height: Int,
     dateAddedSeconds: Long,
+    profileCode: String,
   ): SheerPhoto {
     val destFile = File(legacyPhotosDir, "$displayName.jpg")
     sourceFile.copyTo(destFile, overwrite = true)
@@ -146,6 +176,7 @@ class SheerGalleryRepository(private val context: Context) {
       width = width,
       height = height,
       sizeBytes = destFile.length(),
+      profileCode = profileCode,
     )
   }
 
@@ -161,12 +192,17 @@ class SheerGalleryRepository(private val context: Context) {
   suspend fun deletePhoto(photo: SheerPhoto): Boolean =
     withContext(Dispatchers.IO) {
       runCatching {
-          if (photo.uri.scheme == "file") {
-            val path = photo.uri.path ?: return@runCatching false
-            File(path).delete()
-          } else {
-            context.contentResolver.delete(photo.uri, null, null) > 0
+          val deleted =
+            if (photo.uri.scheme == "file") {
+              val path = photo.uri.path ?: return@runCatching false
+              File(path).delete()
+            } else {
+              context.contentResolver.delete(photo.uri, null, null) > 0
+            }
+          if (deleted) {
+            originalCaptureFileFor(photo.displayName).delete()
           }
+          deleted
         }
         .getOrDefault(false)
     }
@@ -209,6 +245,7 @@ class SheerGalleryRepository(private val context: Context) {
             val id = cursor.getLong(idCol)
             val contentUri =
               ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+            val name = cursor.getString(nameCol) ?: "SHEER Frame"
             var width = cursor.getInt(widthCol)
             var height = cursor.getInt(heightCol)
             val orientationDeg = if (orientCol >= 0) cursor.getInt(orientCol) else 0
@@ -230,11 +267,12 @@ class SheerGalleryRepository(private val context: Context) {
               SheerPhoto(
                 id = id,
                 uri = contentUri,
-                displayName = cursor.getString(nameCol) ?: "SHEER Frame",
+                displayName = name,
                 dateAddedSeconds = cursor.getLong(dateCol),
                 width = width,
                 height = height,
                 sizeBytes = cursor.getLong(sizeCol),
+                profileCode = parseProfileCode(name),
               ),
             )
           }
@@ -294,15 +332,25 @@ class SheerGalleryRepository(private val context: Context) {
           exifOrientation,
         )
 
+      val name = file.nameWithoutExtension
       SheerPhoto(
         id = file.absolutePath.hashCode().toLong() + index,
         uri = Uri.fromFile(file),
-        displayName = file.nameWithoutExtension,
+        displayName = name,
         dateAddedSeconds = file.lastModified() / 1000L,
         width = orientedW,
         height = orientedH,
         sizeBytes = file.length(),
+        profileCode = parseProfileCode(name),
       )
+    }
+  }
+
+  companion object {
+    fun parseProfileCode(displayName: String): String? {
+      val regex = Regex("SHEER_(SH)(\\d{2})", RegexOption.IGNORE_CASE)
+      val match = regex.find(displayName) ?: return null
+      return "${match.groupValues[1].uppercase()}-${match.groupValues[2]}"
     }
   }
 }

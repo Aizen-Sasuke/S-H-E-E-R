@@ -207,8 +207,9 @@ private fun PhotoMetadataFooter(photo: SheerPhoto) {
         style = SheerTheme.typography.metadata,
         color = SheerTheme.palette.onSurfaceSecondary,
       )
+      val profileSuffix = photo.profileCode?.let { " • $it" }.orEmpty()
       Text(
-        text = "${photo.width} × ${photo.height} px • $sizeText",
+        text = "${photo.width} × ${photo.height} px • $sizeText$profileSuffix",
         style = SheerTheme.typography.metadata,
         color = SheerTheme.palette.onSurface,
       )

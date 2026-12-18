@@ -127,6 +127,7 @@ data class SheerPhoto(
   val width: Int,
   val height: Int,
   val sizeBytes: Long,
+  val profileCode: String? = null,
 )
 
 data class SheerSettings(

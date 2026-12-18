@@ -1,0 +1,554 @@
+package com.example.imaging
+
+import android.graphics.SurfaceTexture
+import android.opengl.EGL14
+import android.opengl.EGLConfig
+import android.opengl.EGLContext
+import android.opengl.EGLDisplay
+import android.opengl.EGLSurface
+import android.opengl.GLES11Ext
+import android.opengl.GLES20
+import android.os.Handler
+import android.os.HandlerThread
+import android.util.Size
+import android.view.Surface
+import androidx.camera.core.CameraEffect
+import androidx.camera.core.SurfaceOutput
+import androidx.camera.core.SurfaceProcessor
+import androidx.camera.core.SurfaceRequest
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * CameraX Preview CameraEffect backed by a single-pass OpenGL ES 2.0 SurfaceProcessor.
+ * Runs on a dedicated GL thread, reuses EGL/shader/VBO resources across frames,
+ * and applies ImagingProfileSpec changes immediately without restarting the camera.
+ */
+class SheerPreviewCameraEffect(
+  val processor: SheerGlPreviewProcessor,
+  onError: (Throwable) -> Unit,
+) : CameraEffect(PREVIEW, processor.executor, processor, onError)
+
+class SheerGlPreviewProcessor(
+  initialProfile: ImagingProfileSpec,
+  private val onProcessingError: (Throwable) -> Unit = {},
+) : SurfaceProcessor {
+
+  @Volatile private var currentProfile: ImagingProfileSpec = initialProfile
+  private val isReleased = AtomicBoolean(false)
+
+  private val glThread = HandlerThread("SheerGlPreview").apply { start() }
+  private val glHandler = Handler(glThread.looper)
+  val executor: Executor = Executor { runnable ->
+    if (!isReleased.get()) {
+      glHandler.post(runnable)
+    }
+  }
+
+  private var eglDisplay: EGLDisplay? = EGL14.EGL_NO_DISPLAY
+  private var eglContext: EGLContext? = EGL14.EGL_NO_CONTEXT
+  private var eglConfig: EGLConfig? = null
+  private var pbufferSurface: EGLSurface? = EGL14.EGL_NO_SURFACE
+
+  private var glProgram = 0
+  private var oesTextureId = 0
+  private var aPositionLoc = -1
+  private var aTexCoordLoc = -1
+  private var uTexMatrixLoc = -1
+  private var uTextureLoc = -1
+  private var uEnabledLoc = -1
+  private var uMonoWeightsLoc = -1
+  private var uContrastLoc = -1
+  private var uShadowLiftLoc = -1
+  private var uHighlightRollOffLoc = -1
+  private var uNoiseAmountLoc = -1
+  private var uResolutionLoc = -1
+
+  private var inputSurfaceTexture: SurfaceTexture? = null
+  private var inputSurface: Surface? = null
+  private var currentOutput: SurfaceOutput? = null
+  private var outputEglSurface: EGLSurface? = EGL14.EGL_NO_SURFACE
+  private var outputSize: Size = Size(1, 1)
+
+  // Pre-allocated per-processor buffers (zero per-frame allocations)
+  private val rawTexMatrix = FloatArray(16)
+  private val finalTexMatrix = FloatArray(16)
+  private val quadVerticesBuffer: FloatBuffer =
+    ByteBuffer.allocateDirect(QUAD_VERTICES.size * 4)
+      .order(ByteOrder.nativeOrder())
+      .asFloatBuffer()
+      .apply {
+        put(QUAD_VERTICES)
+        position(0)
+      }
+  private val texCoordsBuffer: FloatBuffer =
+    ByteBuffer.allocateDirect(TEX_COORDS.size * 4)
+      .order(ByteOrder.nativeOrder())
+      .asFloatBuffer()
+      .apply {
+        put(TEX_COORDS)
+        position(0)
+      }
+
+  fun updateProfile(profile: ImagingProfileSpec) {
+    currentProfile = profile
+  }
+
+  fun activeProfile(): ImagingProfileSpec = currentProfile
+
+  override fun onInputSurface(request: SurfaceRequest) {
+    if (isReleased.get()) {
+      request.willNotProvideSurface()
+      return
+    }
+    executor.execute {
+      if (isReleased.get()) {
+        request.willNotProvideSurface()
+        return@execute
+      }
+      try {
+        ensureGlInitialized()
+        releaseInputResources()
+
+        val size = request.resolution
+        val st =
+          SurfaceTexture(oesTextureId).apply {
+            setDefaultBufferSize(size.width, size.height)
+            setOnFrameAvailableListener({ renderCurrentFrame() }, glHandler)
+          }
+        val surface = Surface(st)
+        inputSurfaceTexture = st
+        inputSurface = surface
+
+        request.provideSurface(surface, executor) {
+          st.setOnFrameAvailableListener(null)
+          if (inputSurfaceTexture === st) {
+            releaseInputResources()
+          } else {
+            runCatching { st.release() }
+            runCatching { surface.release() }
+          }
+        }
+      } catch (t: Throwable) {
+        request.willNotProvideSurface()
+        onProcessingError(t)
+      }
+    }
+  }
+
+  override fun onOutputSurface(surfaceOutput: SurfaceOutput) {
+    if (isReleased.get()) {
+      surfaceOutput.close()
+      return
+    }
+    executor.execute {
+      if (isReleased.get()) {
+        surfaceOutput.close()
+        return@execute
+      }
+      try {
+        ensureGlInitialized()
+        closeOutputResources()
+
+        currentOutput = surfaceOutput
+        outputSize = surfaceOutput.size
+
+        val surface =
+          surfaceOutput.getSurface(executor) { event ->
+            if (event.eventCode == SurfaceOutput.Event.EVENT_REQUEST_CLOSE &&
+              currentOutput === surfaceOutput
+            ) {
+              closeOutputResources()
+            }
+          }
+
+        val display = eglDisplay ?: error("EGLDisplay not initialized")
+        val config = eglConfig ?: error("Missing EGLConfig")
+        val windowSurface =
+          EGL14.eglCreateWindowSurface(
+            display,
+            config,
+            surface,
+            intArrayOf(EGL14.EGL_NONE),
+            0,
+          )
+        if (windowSurface == null || windowSurface == EGL14.EGL_NO_SURFACE) {
+          error("eglCreateWindowSurface failed: 0x${Integer.toHexString(EGL14.eglGetError())}")
+        }
+        outputEglSurface = windowSurface
+      } catch (t: Throwable) {
+        closeOutputResources()
+        onProcessingError(t)
+      }
+    }
+  }
+
+  fun release() {
+    if (!isReleased.compareAndSet(false, true)) return
+    glHandler.post {
+      releaseInputResources()
+      closeOutputResources()
+      releaseGlResources()
+      glThread.quitSafely()
+    }
+  }
+
+  private fun renderCurrentFrame() {
+    if (isReleased.get()) return
+    val st = inputSurfaceTexture ?: return
+    val out = currentOutput
+    val eglOut = outputEglSurface
+    val fallbackPbuffer = pbufferSurface
+
+    try {
+      val targetSurface =
+        if (eglOut != null && eglOut != EGL14.EGL_NO_SURFACE) eglOut
+        else fallbackPbuffer ?: return
+      makeCurrent(targetSurface)
+      st.updateTexImage()
+
+      if (out == null || eglOut == null || eglOut == EGL14.EGL_NO_SURFACE) {
+        return
+      }
+
+      st.getTransformMatrix(rawTexMatrix)
+      out.updateTransformMatrix(finalTexMatrix, rawTexMatrix)
+
+      GLES20.glViewport(0, 0, outputSize.width.coerceAtLeast(1), outputSize.height.coerceAtLeast(1))
+      GLES20.glUseProgram(glProgram)
+
+      GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+      GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
+      GLES20.glUniform1i(uTextureLoc, 0)
+      GLES20.glUniformMatrix4fv(uTexMatrixLoc, 1, false, finalTexMatrix, 0)
+
+      val profile = currentProfile
+      val mono = profile.monochrome
+      if (!profile.isIdentity && mono != null) {
+        GLES20.glUniform1f(uEnabledLoc, 1f)
+        val (wR, wG, wB) = mono.normalized()
+        GLES20.glUniform3f(uMonoWeightsLoc, wR, wG, wB)
+        GLES20.glUniform1f(uContrastLoc, profile.contrast)
+        GLES20.glUniform1f(uShadowLiftLoc, profile.shadowLift)
+        GLES20.glUniform1f(uHighlightRollOffLoc, profile.highlightRollOff)
+        GLES20.glUniform1f(uNoiseAmountLoc, profile.sensorNoiseAmount)
+      } else {
+        GLES20.glUniform1f(uEnabledLoc, 0f)
+        GLES20.glUniform3f(uMonoWeightsLoc, 0.3f, 0.59f, 0.11f)
+        GLES20.glUniform1f(uContrastLoc, 1.0f)
+        GLES20.glUniform1f(uShadowLiftLoc, 0.0f)
+        GLES20.glUniform1f(uHighlightRollOffLoc, 0.0f)
+        GLES20.glUniform1f(uNoiseAmountLoc, 0.0f)
+      }
+      GLES20.glUniform2f(
+        uResolutionLoc,
+        outputSize.width.coerceAtLeast(1).toFloat(),
+        outputSize.height.coerceAtLeast(1).toFloat(),
+      )
+
+      quadVerticesBuffer.position(0)
+      GLES20.glEnableVertexAttribArray(aPositionLoc)
+      GLES20.glVertexAttribPointer(aPositionLoc, 2, GLES20.GL_FLOAT, false, 0, quadVerticesBuffer)
+
+      texCoordsBuffer.position(0)
+      GLES20.glEnableVertexAttribArray(aTexCoordLoc)
+      GLES20.glVertexAttribPointer(aTexCoordLoc, 2, GLES20.GL_FLOAT, false, 0, texCoordsBuffer)
+
+      GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+      GLES20.glDisableVertexAttribArray(aPositionLoc)
+      GLES20.glDisableVertexAttribArray(aTexCoordLoc)
+      GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
+
+      EGL14.eglSwapBuffers(eglDisplay, eglOut)
+    } catch (t: Throwable) {
+      onProcessingError(t)
+    }
+  }
+
+  private fun ensureGlInitialized() {
+    if (eglContext != EGL14.EGL_NO_CONTEXT && glProgram != 0) return
+
+    val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+    if (display == null || display == EGL14.EGL_NO_DISPLAY) {
+      error("Unable to get EGL display")
+    }
+    eglDisplay = display
+    val version = IntArray(2)
+    if (!EGL14.eglInitialize(display, version, 0, version, 1)) {
+      error("Unable to initialize EGL14")
+    }
+
+    val configAttribs =
+      intArrayOf(
+        EGL14.EGL_RENDERABLE_TYPE,
+        EGL14.EGL_OPENGL_ES2_BIT,
+        EGL14.EGL_RED_SIZE,
+        8,
+        EGL14.EGL_GREEN_SIZE,
+        8,
+        EGL14.EGL_BLUE_SIZE,
+        8,
+        EGL14.EGL_ALPHA_SIZE,
+        8,
+        EGL14.EGL_SURFACE_TYPE,
+        EGL14.EGL_WINDOW_BIT or EGL14.EGL_PBUFFER_BIT,
+        EGL14.EGL_NONE,
+      )
+    val configs = arrayOfNulls<EGLConfig>(1)
+    val numConfigs = IntArray(1)
+    if (!EGL14.eglChooseConfig(display, configAttribs, 0, configs, 0, 1, numConfigs, 0) ||
+      numConfigs[0] <= 0
+    ) {
+      error("Unable to choose EGLConfig for OpenGL ES 2.0")
+    }
+    val chosenConfig = configs[0] ?: error("EGLConfig was null")
+    eglConfig = chosenConfig
+
+    val context =
+      EGL14.eglCreateContext(
+        display,
+        chosenConfig,
+        EGL14.EGL_NO_CONTEXT,
+        intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE),
+        0,
+      )
+    if (context == null || context == EGL14.EGL_NO_CONTEXT) {
+      error("Unable to create OpenGL ES 2.0 EGLContext")
+    }
+    eglContext = context
+
+    val pbSurface =
+      EGL14.eglCreatePbufferSurface(
+        display,
+        chosenConfig,
+        intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE),
+        0,
+      )
+    if (pbSurface == null || pbSurface == EGL14.EGL_NO_SURFACE) {
+      error("Unable to create pbuffer EGLSurface")
+    }
+    pbufferSurface = pbSurface
+
+    makeCurrent(pbSurface)
+
+    glProgram = createProgram(VERTEX_SHADER, FRAGMENT_SHADER)
+    aPositionLoc = GLES20.glGetAttribLocation(glProgram, "aPosition")
+    aTexCoordLoc = GLES20.glGetAttribLocation(glProgram, "aTexCoord")
+    uTexMatrixLoc = GLES20.glGetUniformLocation(glProgram, "uTexMatrix")
+    uTextureLoc = GLES20.glGetUniformLocation(glProgram, "uTexture")
+    uEnabledLoc = GLES20.glGetUniformLocation(glProgram, "uEnabled")
+    uMonoWeightsLoc = GLES20.glGetUniformLocation(glProgram, "uMonoWeights")
+    uContrastLoc = GLES20.glGetUniformLocation(glProgram, "uContrast")
+    uShadowLiftLoc = GLES20.glGetUniformLocation(glProgram, "uShadowLift")
+    uHighlightRollOffLoc = GLES20.glGetUniformLocation(glProgram, "uHighlightRollOff")
+    uNoiseAmountLoc = GLES20.glGetUniformLocation(glProgram, "uNoiseAmount")
+    uResolutionLoc = GLES20.glGetUniformLocation(glProgram, "uResolution")
+
+    val textures = IntArray(1)
+    GLES20.glGenTextures(1, textures, 0)
+    oesTextureId = textures[0]
+    GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
+    GLES20.glTexParameteri(
+      GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+      GLES20.GL_TEXTURE_MIN_FILTER,
+      GLES20.GL_LINEAR,
+    )
+    GLES20.glTexParameteri(
+      GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+      GLES20.GL_TEXTURE_MAG_FILTER,
+      GLES20.GL_LINEAR,
+    )
+    GLES20.glTexParameteri(
+      GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+      GLES20.GL_TEXTURE_WRAP_S,
+      GLES20.GL_CLAMP_TO_EDGE,
+    )
+    GLES20.glTexParameteri(
+      GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+      GLES20.GL_TEXTURE_WRAP_T,
+      GLES20.GL_CLAMP_TO_EDGE,
+    )
+    GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
+  }
+
+  private fun makeCurrent(surface: EGLSurface) {
+    val display = eglDisplay ?: error("EGLDisplay not initialized")
+    val context = eglContext ?: error("EGLContext not initialized")
+    if (!EGL14.eglMakeCurrent(display, surface, surface, context)) {
+      error("eglMakeCurrent failed: 0x${Integer.toHexString(EGL14.eglGetError())}")
+    }
+  }
+
+  private fun releaseInputResources() {
+    runCatching { inputSurfaceTexture?.setOnFrameAvailableListener(null) }
+    runCatching { inputSurfaceTexture?.release() }
+    runCatching { inputSurface?.release() }
+    inputSurfaceTexture = null
+    inputSurface = null
+  }
+
+  private fun closeOutputResources() {
+    val display = eglDisplay
+    val outSurface = outputEglSurface
+    val pbSurface = pbufferSurface
+    if (outSurface != null &&
+      outSurface != EGL14.EGL_NO_SURFACE &&
+      display != null &&
+      display != EGL14.EGL_NO_DISPLAY
+    ) {
+      if (pbSurface != null &&
+        pbSurface != EGL14.EGL_NO_SURFACE &&
+        eglContext != null &&
+        eglContext != EGL14.EGL_NO_CONTEXT
+      ) {
+        runCatching { makeCurrent(pbSurface) }
+      }
+      runCatching { EGL14.eglDestroySurface(display, outSurface) }
+    }
+    outputEglSurface = EGL14.EGL_NO_SURFACE
+    runCatching { currentOutput?.close() }
+    currentOutput = null
+  }
+
+  private fun releaseGlResources() {
+    if (oesTextureId != 0) {
+      runCatching { GLES20.glDeleteTextures(1, intArrayOf(oesTextureId), 0) }
+      oesTextureId = 0
+    }
+    if (glProgram != 0) {
+      runCatching { GLES20.glDeleteProgram(glProgram) }
+      glProgram = 0
+    }
+    val display = eglDisplay
+    if (display != null && display != EGL14.EGL_NO_DISPLAY) {
+      runCatching {
+        EGL14.eglMakeCurrent(
+          display,
+          EGL14.EGL_NO_SURFACE,
+          EGL14.EGL_NO_SURFACE,
+          EGL14.EGL_NO_CONTEXT,
+        )
+      }
+      val pbSurface = pbufferSurface
+      if (pbSurface != null && pbSurface != EGL14.EGL_NO_SURFACE) {
+        runCatching { EGL14.eglDestroySurface(display, pbSurface) }
+        pbufferSurface = EGL14.EGL_NO_SURFACE
+      }
+      val ctx = eglContext
+      if (ctx != null && ctx != EGL14.EGL_NO_CONTEXT) {
+        runCatching { EGL14.eglDestroyContext(display, ctx) }
+        eglContext = EGL14.EGL_NO_CONTEXT
+      }
+      runCatching { EGL14.eglTerminate(display) }
+      eglDisplay = EGL14.EGL_NO_DISPLAY
+    }
+    eglConfig = null
+  }
+
+  private fun createProgram(vertexSource: String, fragmentSource: String): Int {
+    val vertexShader = compileShader(GLES20.GL_VERTEX_SHADER, vertexSource)
+    val fragmentShader = compileShader(GLES20.GL_FRAGMENT_SHADER, fragmentSource)
+    val program = GLES20.glCreateProgram()
+    if (program == 0) error("glCreateProgram failed")
+    GLES20.glAttachShader(program, vertexShader)
+    GLES20.glAttachShader(program, fragmentShader)
+    GLES20.glLinkProgram(program)
+    val linkStatus = IntArray(1)
+    GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, linkStatus, 0)
+    GLES20.glDeleteShader(vertexShader)
+    GLES20.glDeleteShader(fragmentShader)
+    if (linkStatus[0] == 0) {
+      val log = GLES20.glGetProgramInfoLog(program)
+      GLES20.glDeleteProgram(program)
+      error("Program link failed: $log")
+    }
+    return program
+  }
+
+  private fun compileShader(type: Int, source: String): Int {
+    val shader = GLES20.glCreateShader(type)
+    if (shader == 0) error("glCreateShader failed for type=$type")
+    GLES20.glShaderSource(shader, source)
+    GLES20.glCompileShader(shader)
+    val status = IntArray(1)
+    GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, status, 0)
+    if (status[0] == 0) {
+      val log = GLES20.glGetShaderInfoLog(shader)
+      GLES20.glDeleteShader(shader)
+      error("Shader compile failed: $log")
+    }
+    return shader
+  }
+
+  companion object {
+    private val QUAD_VERTICES = floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)
+    private val TEX_COORDS = floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f)
+
+    private const val VERTEX_SHADER =
+      """
+      attribute vec4 aPosition;
+      attribute vec4 aTexCoord;
+      uniform mat4 uTexMatrix;
+      varying vec2 vTexCoord;
+      void main() {
+        gl_Position = aPosition;
+        vTexCoord = (uTexMatrix * aTexCoord).xy;
+      }
+      """
+
+    private const val FRAGMENT_SHADER =
+      """
+      #extension GL_OES_EGL_image_external : require
+      precision mediump float;
+      uniform samplerExternalOES uTexture;
+      uniform float uEnabled;
+      uniform vec3 uMonoWeights;
+      uniform float uContrast;
+      uniform float uShadowLift;
+      uniform float uHighlightRollOff;
+      uniform float uNoiseAmount;
+      uniform vec2 uResolution;
+      varying vec2 vTexCoord;
+
+      float hashSigned(vec2 p) {
+        float h = fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+        return h * 2.0 - 1.0;
+      }
+
+      void main() {
+        vec4 src = texture2D(uTexture, vTexCoord);
+        if (uEnabled < 0.5) {
+          gl_FragColor = src;
+          return;
+        }
+        float luma = clamp(dot(src.rgb, uMonoWeights), 0.0, 1.0);
+        float tone = (luma - 0.48) * uContrast + 0.48;
+        if (tone < 0.20) {
+          float under = 0.20 - tone;
+          tone = 0.20 - (under / (1.0 + 1.50 * under));
+        }
+        if (tone > 0.65 && uHighlightRollOff > 0.0) {
+          float over = tone - 0.65;
+          tone = 0.65 + (over / (1.0 + uHighlightRollOff * over));
+        }
+        if (uShadowLift != 0.0) {
+          float clamped = clamp(tone, 0.0, 1.0);
+          float shadowMask = (1.0 - clamped) * (1.0 - clamped) * min(clamped * 3.0, 1.0);
+          tone += uShadowLift * shadowMask;
+        }
+        tone = clamp(tone, 0.0, 1.0);
+        if (uNoiseAmount > 0.0) {
+          float midtoneEnv = 0.30 + 0.70 * (1.0 - abs(2.0 * tone - 1.0));
+          float guard = min(tone * 8.0, 1.0) * min((1.0 - tone) * 8.0, 1.0);
+          vec2 pixelCoord = floor(vTexCoord * uResolution);
+          tone = clamp(tone + hashSigned(pixelCoord) * uNoiseAmount * midtoneEnv * guard, 0.0, 1.0);
+        }
+        gl_FragColor = vec4(tone, tone, tone, src.a);
+      }
+      """
+  }
+}
