@@ -1,21 +1,21 @@
 /*
  * Adapted open-source algorithms and specifications under Apache License 2.0:
  *
- * 1. AndroidX Media3 (https://github.com/androidx/media)
- *    - SingleColorLut 3D RGB cube model (`fromCube3D` indexing & dimension checks)
+ * 1. AndroidX Media3 (`androidx/media` — `libraries/effect/.../SingleColorLut.java`)
+ *    - `SingleColorLut` 3D RGB cube model (`fromCube3D` `[r][g][b]` indexing & dimension validation)
  *    - Copyright 2022 The Android Open Source Project (Apache License 2.0)
  *
- * 2. Android GPUImage (https://github.com/cats-oss/android-gpuimage)
- *    - GPUImageLookupFilter 2D-packed 3D LUT atlas layout & bilinear slice interpolation
+ * 2. Android GPUImage (`cats-oss/android-gpuimage` — `GPUImageLookupFilter.java`)
+ *    - 2D-tiled 3D LUT atlas layout, half-texel center inset, and dual-slice Z interpolation (`mix`)
  *    - Copyright (C) 2018 CyberAgent, Inc. (Apache License 2.0)
  *
- * 3. ImageToolbox / IRIDAS .cube parsing conventions (https://github.com/T8RIN/ImageToolbox)
- *    - Standard .cube header (`TITLE`, `LUT_3D_SIZE`, `DOMAIN_MIN`, `DOMAIN_MAX`) & triplet parser
- *    - Apache License 2.0
+ * Format specification:
+ * - CubeLutParser is an original zero-boxing Kotlin implementation written to the public
+ *   IRIDAS / Adobe Cube LUT Specification 1.0 (`LUT_3D_SIZE`, `DOMAIN_MIN`, `DOMAIN_MAX`, `TITLE`).
  *
  * Modifications for SHEER:
  * - Generalized 2D LUT tile packing from fixed 64x64x64 (512x512) to any valid cube size (2..65).
- * - Zero-boxing FloatArray .cube parser with strict validation and DOMAIN_MIN/DOMAIN_MAX support.
+ * - Defensive immutability for domain bounds and cube data with zero-allocation hot-path accessors.
  * - Zero-allocation trilinear interpolation (`sampleInto`) matching the OpenGL ES 2.0 shader.
  */
 package com.example.imaging
@@ -34,8 +34,10 @@ class CubeLutValidationException(
 ) : IllegalArgumentException(message, cause)
 
 /**
- * Validated, immutable 3D Color Look-Up Table (.cube / RGB cube) shared across
+ * Validated, strictly immutable 3D Color Look-Up Table (.cube / RGB cube) shared across
  * OpenGL ES 2.0 live preview and full-resolution CPU photo export.
+ *
+ * Supported dimensions: `2..65` (`MIN_LUT_SIZE..MAX_LUT_SIZE`).
  */
 class CubeLut(
   val title: String? = null,
@@ -44,69 +46,103 @@ class CubeLut(
   domainMax: FloatArray = floatArrayOf(1f, 1f, 1f),
   rgbData: FloatArray,
 ) {
-  val domainMin: FloatArray = domainMin.copyOf()
-  val domainMax: FloatArray = domainMax.copyOf()
-  internal val rgbData: FloatArray = rgbData.copyOf()
-
-  internal val domainInvRange: FloatArray
+  private val _domainMin: FloatArray = domainMin.copyOf()
+  private val _domainMax: FloatArray = domainMax.copyOf()
+  private val _rgbData: FloatArray = rgbData.copyOf()
+  private val _domainInvRange: FloatArray
   private val contentHash: Int
 
-  val gridCols: Int = ceil(sqrt(size.toDouble())).toInt()
-  val gridRows: Int = (size + gridCols - 1) / gridCols
-  val atlasWidth: Int = gridCols * size
-  val atlasHeight: Int = gridRows * size
+  val gridCols: Int
+  val gridRows: Int
+  val atlasWidth: Int
+  val atlasHeight: Int
 
   init {
-    require(size in MIN_LUT_SIZE..MAX_LUT_SIZE) {
-      "LUT_3D_SIZE must be in $MIN_LUT_SIZE..$MAX_LUT_SIZE (was $size)"
+    if (size !in MIN_LUT_SIZE..MAX_LUT_SIZE) {
+      throw CubeLutValidationException(
+        "LUT_3D_SIZE must be in $MIN_LUT_SIZE..$MAX_LUT_SIZE (was $size)",
+      )
     }
-    require(this.domainMin.size == 3 && this.domainMax.size == 3) {
-      "LUT domain bounds must each contain 3 components"
+    if (_domainMin.size != 3 || _domainMax.size != 3) {
+      throw CubeLutValidationException("LUT domain bounds must each contain 3 components")
     }
     for (i in 0..2) {
-      val minV = this.domainMin[i]
-      val maxV = this.domainMax[i]
-      require(minV.isFinite() && maxV.isFinite()) {
-        "LUT domain bounds must be finite"
+      val minV = _domainMin[i]
+      val maxV = _domainMax[i]
+      if (!minV.isFinite() || !maxV.isFinite()) {
+        throw CubeLutValidationException("LUT domain bounds must be finite")
       }
-      require(maxV > minV) {
-        "LUT DOMAIN_MAX[$i] ($maxV) must be greater than DOMAIN_MIN[$i] ($minV)"
+      if (maxV <= minV) {
+        throw CubeLutValidationException(
+          "LUT DOMAIN_MAX[$i] ($maxV) must be greater than DOMAIN_MIN[$i] ($minV)",
+        )
       }
     }
-    val expectedFloats = size * size * size * 3
-    require(this.rgbData.size == expectedFloats) {
-      "Expected $expectedFloats RGB float entries for ${size}x${size}x$size LUT (was ${this.rgbData.size})"
+    val expectedFloats = size.toLong() * size.toLong() * size.toLong() * 3L
+    if (_rgbData.size.toLong() != expectedFloats) {
+      throw CubeLutValidationException(
+        "Expected $expectedFloats RGB float entries for ${size}x${size}x$size LUT (was ${_rgbData.size})",
+      )
     }
-    for (i in this.rgbData.indices) {
-      require(this.rgbData[i].isFinite()) {
-        "LUT entry at float index $i is not finite"
+    for (i in _rgbData.indices) {
+      if (!_rgbData[i].isFinite()) {
+        throw CubeLutValidationException("LUT entry at float index $i is not finite")
       }
     }
 
-    domainInvRange =
+    gridCols = ceil(sqrt(size.toDouble())).toInt()
+    gridRows = (size + gridCols - 1) / gridCols
+    atlasWidth = gridCols * size
+    atlasHeight = gridRows * size
+
+    _domainInvRange =
       floatArrayOf(
-        1.0f / (this.domainMax[0] - this.domainMin[0]),
-        1.0f / (this.domainMax[1] - this.domainMin[1]),
-        1.0f / (this.domainMax[2] - this.domainMin[2]),
+        1.0f / (_domainMax[0] - _domainMin[0]),
+        1.0f / (_domainMax[1] - _domainMin[1]),
+        1.0f / (_domainMax[2] - _domainMin[2]),
       )
 
     var hash = title?.hashCode() ?: 0
     hash = 31 * hash + size
-    hash = 31 * hash + this.domainMin.contentHashCode()
-    hash = 31 * hash + this.domainMax.contentHashCode()
-    hash = 31 * hash + this.rgbData.contentHashCode()
+    hash = 31 * hash + _domainMin.contentHashCode()
+    hash = 31 * hash + _domainMax.contentHashCode()
+    hash = 31 * hash + _rgbData.contentHashCode()
     contentHash = hash
   }
 
-  fun domainInvRangeCopy(): FloatArray = domainInvRange.copyOf()
+  /** Returns a defensive copy so external callers cannot mutate the LUT domain. */
+  val domainMin: FloatArray
+    get() = _domainMin.copyOf()
+
+  /** Returns a defensive copy so external callers cannot mutate the LUT domain. */
+  val domainMax: FloatArray
+    get() = _domainMax.copyOf()
+
+  fun domainMinCopy(): FloatArray = _domainMin.copyOf()
+
+  fun domainMaxCopy(): FloatArray = _domainMax.copyOf()
+
+  fun domainInvRangeCopy(): FloatArray = _domainInvRange.copyOf()
+
+  val domainMinR: Float get() = _domainMin[0]
+  val domainMinG: Float get() = _domainMin[1]
+  val domainMinB: Float get() = _domainMin[2]
+
+  val domainMaxR: Float get() = _domainMax[0]
+  val domainMaxG: Float get() = _domainMax[1]
+  val domainMaxB: Float get() = _domainMax[2]
+
+  internal val domainInvRangeR: Float get() = _domainInvRange[0]
+  internal val domainInvRangeG: Float get() = _domainInvRange[1]
+  internal val domainInvRangeB: Float get() = _domainInvRange[2]
 
   /**
    * Trilinear 3D LUT lookup writing normalized [0f..1f] RGB into [outRgb] with zero allocations.
    */
   fun sampleInto(r: Float, g: Float, b: Float, outRgb: FloatArray) {
-    val nr = ((r - domainMin[0]) * domainInvRange[0]).coerceIn(0f, 1f)
-    val ng = ((g - domainMin[1]) * domainInvRange[1]).coerceIn(0f, 1f)
-    val nb = ((b - domainMin[2]) * domainInvRange[2]).coerceIn(0f, 1f)
+    val nr = ((r - _domainMin[0]) * _domainInvRange[0]).coerceIn(0f, 1f)
+    val ng = ((g - _domainMin[1]) * _domainInvRange[1]).coerceIn(0f, 1f)
+    val nb = ((b - _domainMin[2]) * _domainInvRange[2]).coerceIn(0f, 1f)
 
     val maxIdx = size - 1
     val rScaled = nr * maxIdx
@@ -139,10 +175,10 @@ class CubeLut(
     val i111 = ((b1 * strideB) + (g1 * strideG) + r1) * 3
 
     for (c in 0..2) {
-      val c00 = rgbData[i000 + c] + (rgbData[i100 + c] - rgbData[i000 + c]) * fr
-      val c10 = rgbData[i010 + c] + (rgbData[i110 + c] - rgbData[i010 + c]) * fr
-      val c01 = rgbData[i001 + c] + (rgbData[i101 + c] - rgbData[i001 + c]) * fr
-      val c11 = rgbData[i011 + c] + (rgbData[i111 + c] - rgbData[i011 + c]) * fr
+      val c00 = _rgbData[i000 + c] + (_rgbData[i100 + c] - _rgbData[i000 + c]) * fr
+      val c10 = _rgbData[i010 + c] + (_rgbData[i110 + c] - _rgbData[i010 + c]) * fr
+      val c01 = _rgbData[i001 + c] + (_rgbData[i101 + c] - _rgbData[i001 + c]) * fr
+      val c11 = _rgbData[i011 + c] + (_rgbData[i111 + c] - _rgbData[i011 + c]) * fr
 
       val c0 = c00 + (c10 - c00) * fg
       val c1 = c01 + (c11 - c01) * fg
@@ -168,9 +204,9 @@ class CubeLut(
         val b = tileRow * gridCols + tileCol
         if (b < size) {
           val offset = ((b * strideB) + (g * size) + r) * 3
-          buffer.put(floatToByte(rgbData[offset]))
-          buffer.put(floatToByte(rgbData[offset + 1]))
-          buffer.put(floatToByte(rgbData[offset + 2]))
+          buffer.put(floatToByte(_rgbData[offset]))
+          buffer.put(floatToByte(_rgbData[offset + 1]))
+          buffer.put(floatToByte(_rgbData[offset + 2]))
           buffer.put(0xFF.toByte())
         } else {
           buffer.put(0)
@@ -190,9 +226,9 @@ class CubeLut(
     if (contentHash != other.contentHash) return false
     return size == other.size &&
       title == other.title &&
-      domainMin.contentEquals(other.domainMin) &&
-      domainMax.contentEquals(other.domainMax) &&
-      rgbData.contentEquals(other.rgbData)
+      _domainMin.contentEquals(other._domainMin) &&
+      _domainMax.contentEquals(other._domainMax) &&
+      _rgbData.contentEquals(other._rgbData)
   }
 
   override fun hashCode(): Int = contentHash
@@ -205,8 +241,10 @@ class CubeLut(
       (value.coerceIn(0f, 1f) * 255.0f + 0.5f).toInt().coerceIn(0, 255).toByte()
 
     fun identity(size: Int = 17, title: String = "Identity"): CubeLut {
-      require(size in MIN_LUT_SIZE..MAX_LUT_SIZE) {
-        "Identity LUT size must be in $MIN_LUT_SIZE..$MAX_LUT_SIZE (was $size)"
+      if (size !in MIN_LUT_SIZE..MAX_LUT_SIZE) {
+        throw CubeLutValidationException(
+          "Identity LUT size must be in $MIN_LUT_SIZE..$MAX_LUT_SIZE (was $size)",
+        )
       }
       val data = FloatArray(size * size * size * 3)
       val scale = 1.0f / (size - 1)
@@ -258,6 +296,14 @@ class CubeLut(
 
 /**
  * Streaming, zero-boxing parser for IRIDAS / Adobe `.cube` 3D LUT files.
+ *
+ * Format support:
+ * - **Supported:** Standard 3D `.cube` files (`LUT_3D_SIZE` in `2..65`, maximum supported
+ *   dimension `65`, R-fastest / G-middle / B-outer RGB triplet order).
+ * - **Supported metadata:** `TITLE`, `LUT_3D_SIZE`, `DOMAIN_MIN`, `DOMAIN_MAX`, plus `#` comments
+ *   and blank lines.
+ * - **Unsupported (explicitly rejected with [CubeLutValidationException]):** 1D LUTs
+ *   (`LUT_1D_SIZE`, `LUT_1D_INPUT_RANGE`) and combined 1D shaper + 3D LUT files.
  */
 object CubeLutParser {
 
@@ -290,8 +336,18 @@ object CubeLutParser {
         startsWithKeyword(trimmed, "TITLE") -> {
           title = trimmed.substring(5).trim().trim('"').ifBlank { null }
         }
-        startsWithKeyword(trimmed, "LUT_1D_SIZE") -> {
-          throw CubeLutValidationException("Unsupported 1D LUT at line $lineNumber; only 3D LUTs are supported.")
+        startsWithKeyword(trimmed, "LUT_1D_SIZE") ||
+          startsWithKeyword(trimmed, "LUT_1D_INPUT_RANGE") -> {
+          throw CubeLutValidationException(
+            "Unsupported 1D or combined 1D-shaper + 3D LUT directive at line $lineNumber; " +
+              "only standalone 3D LUTs are supported.",
+          )
+        }
+        startsWithKeyword(trimmed, "LUT_3D_INPUT_RANGE") -> {
+          throw CubeLutValidationException(
+            "Unsupported LUT_3D_INPUT_RANGE directive at line $lineNumber; " +
+              "use DOMAIN_MIN and DOMAIN_MAX instead.",
+          )
         }
         startsWithKeyword(trimmed, "LUT_3D_SIZE") -> {
           if (lutSize != -1) {

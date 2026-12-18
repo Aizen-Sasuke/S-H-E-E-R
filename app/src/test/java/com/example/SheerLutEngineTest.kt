@@ -361,11 +361,19 @@ class SheerLutEngineTest {
             (b * 1.08f + 0.03f).coerceIn(0f, 1f),
           )
         },
+        buildCustomLut(size = CubeLut.MAX_LUT_SIZE, title = "Max 65") { r, g, b ->
+          Triple(
+            (r * 0.95f + 0.03f).coerceIn(0f, 1f),
+            (g * 1.03f).coerceIn(0f, 1f),
+            (b * 0.88f + 0.02f * r).coerceIn(0f, 1f),
+          )
+        },
       )
 
     val cpuOut = FloatArray(3)
     val gpuOut = FloatArray(3)
-    val samples = listOf(0.0f, 0.13f, 0.25f, 0.48f, 0.67f, 0.85f, 1.0f)
+    val gpuMediumpOut = FloatArray(3)
+    val samples = listOf(0.0f, 0.125f, 0.25f, 0.48f, 0.67f, 0.984375f, 1.0f)
 
     luts.forEach { lut ->
       val atlasBuffer = lut.toRgbaByteBuffer()
@@ -373,13 +381,128 @@ class SheerLutEngineTest {
         for (g in samples) {
           for (b in samples) {
             lut.sampleInto(r, g, b, cpuOut)
-            sampleAtlasLikeGlsl(lut, atlasBuffer, r, g, b, gpuOut)
+            sampleAtlasLikeGlsl(lut, atlasBuffer, r, g, b, gpuOut, simulateMediump = false)
             assertEquals("R mismatch for ${lut.title} ($r,$g,$b)", cpuOut[0], gpuOut[0], 0.008f)
             assertEquals("G mismatch for ${lut.title} ($r,$g,$b)", cpuOut[1], gpuOut[1], 0.008f)
             assertEquals("B mismatch for ${lut.title} ($r,$g,$b)", cpuOut[2], gpuOut[2], 0.008f)
+
+            sampleAtlasLikeGlsl(lut, atlasBuffer, r, g, b, gpuMediumpOut, simulateMediump = true)
+            for (ch in 0..2) {
+              assertTrue(gpuMediumpOut[ch].isFinite() && gpuMediumpOut[ch] in 0f..1f)
+            }
           }
         }
       }
+    }
+  }
+
+  @Test
+  fun `external array mutation cannot alter constructed CubeLut or break equality and hashCode`() {
+    val minArg = floatArrayOf(0.0f, 0.0f, 0.0f)
+    val maxArg = floatArrayOf(1.0f, 1.0f, 1.0f)
+    val rawData = CubeLut.identity(size = 4).let { base ->
+      FloatArray(4 * 4 * 4 * 3).also { out ->
+        var idx = 0
+        val tmp = FloatArray(3)
+        for (b in 0 until 4) {
+          for (g in 0 until 4) {
+            for (r in 0 until 4) {
+              base.sampleInto(r / 3f, g / 3f, b / 3f, tmp)
+              out[idx++] = tmp[0]
+              out[idx++] = tmp[1]
+              out[idx++] = tmp[2]
+            }
+          }
+        }
+      }
+    }
+
+    val lutA = CubeLut(title = "ImmutTest", size = 4, domainMin = minArg, domainMax = maxArg, rgbData = rawData)
+    val lutB = CubeLut(title = "ImmutTest", size = 4, rgbData = rawData.copyOf())
+    assertEquals(lutB, lutA)
+    assertEquals(lutB.hashCode(), lutA.hashCode())
+
+    // Mutate constructor input arrays afterward
+    minArg[0] = 0.8f
+    maxArg[0] = 0.2f
+    rawData.fill(0.99f)
+
+    // Mutate arrays returned by getters
+    val returnedMin = lutA.domainMin
+    val returnedMax = lutA.domainMax
+    val minCopy = lutA.domainMinCopy()
+    val maxCopy = lutA.domainMaxCopy()
+    val invCopy = lutA.domainInvRangeCopy()
+    returnedMin.fill(-10f)
+    returnedMax.fill(500f)
+    minCopy.fill(0.4f)
+    maxCopy.fill(0.5f)
+    invCopy.fill(99f)
+
+    // Verified unaffected scalars, equality, hashCode, and sampling
+    assertEquals(0.0f, lutA.domainMinR, 0.0001f)
+    assertEquals(1.0f, lutA.domainMaxR, 0.0001f)
+    assertEquals(lutB, lutA)
+    assertEquals(lutB.hashCode(), lutA.hashCode())
+
+    val out = FloatArray(3)
+    lutA.sampleInto(0.25f, 0.5f, 0.75f, out)
+    assertEquals(0.25f, out[0], 0.001f)
+    assertEquals(0.5f, out[1], 0.001f)
+    assertEquals(0.75f, out[2], 0.001f)
+  }
+
+  @Test
+  fun `invalid LUT sizes in constructor and factory throw CubeLutValidationException without arithmetic division by zero`() {
+    val invalidSizes = listOf(0, -1, -16, 1, CubeLut.MAX_LUT_SIZE + 1, 128)
+    invalidSizes.forEach { badSize ->
+      val ctorError =
+        runCatching {
+          CubeLut(size = badSize, rgbData = FloatArray(0))
+        }.exceptionOrNull()
+      assertTrue(
+        "CubeLut(size=$badSize) must throw CubeLutValidationException (was $ctorError)",
+        ctorError is CubeLutValidationException,
+      )
+
+      val identityError =
+        runCatching {
+          CubeLut.identity(size = badSize)
+        }.exceptionOrNull()
+      assertTrue(
+        "CubeLut.identity(size=$badSize) must throw CubeLutValidationException (was $identityError)",
+        identityError is CubeLutValidationException,
+      )
+    }
+  }
+
+  @Test
+  fun `combined 1D shaper plus 3D LUT files are explicitly rejected`() {
+    val combinedBefore =
+      """
+      TITLE "Combined Shaper + 3D"
+      LUT_1D_SIZE 2
+      LUT_3D_SIZE 2
+      0.0 0.0 0.0
+      1.0 1.0 1.0
+      """.trimIndent()
+    val combinedAfter =
+      buildString {
+        appendLine("LUT_3D_SIZE 2")
+        appendLine("LUT_1D_SIZE 2")
+        repeat(8) { appendLine("0.0 0.0 0.0") }
+      }
+    val unsupportedInputRange =
+      buildString {
+        appendLine("LUT_3D_SIZE 2")
+        appendLine("LUT_1D_INPUT_RANGE 0.0 1.0")
+        repeat(8) { appendLine("0.0 0.0 0.0") }
+      }
+
+    listOf(combinedBefore, combinedAfter, unsupportedInputRange).forEach { doc ->
+      assertNull(CubeLutParser.parseOrNull(doc))
+      val ex = runCatching { CubeLutParser.parse(doc) }.exceptionOrNull()
+      assertTrue("Expected CubeLutValidationException (was $ex)", ex is CubeLutValidationException)
     }
   }
 
@@ -418,6 +541,31 @@ class SheerLutEngineTest {
     processor.release()
   }
 
+  @Test
+  fun `preview processor fails once and releases cleanly on LUT GPU error`() {
+    val errors = mutableListOf<Throwable>()
+    val lutProfile =
+      ImagingProfileSpec(
+        id = "max_lut_test",
+        displayName = "Max LUT",
+        isProcessingEnabled = true,
+        lut = LutGradeSpec(CubeLut.identity(size = CubeLut.MAX_LUT_SIZE), intensity = 1.0f),
+      )
+    val processor =
+      SheerGlPreviewProcessor(
+        initialProfile = lutProfile,
+        onProcessingError = { errors.add(it) },
+      )
+    assertTrue(processor.isActiveAndHealthy())
+    processor.notifyExternalError(IllegalStateException("GPU lacks fragment highp float precision"))
+    processor.notifyExternalError(IllegalStateException("Second error must be ignored"))
+
+    assertFalse(processor.isActiveAndHealthy())
+    assertTrue(processor.isProcessorReleased())
+    assertTrue(processor.hasProcessorFailed())
+    assertEquals(1, errors.size)
+  }
+
   private fun buildCustomLut(
     size: Int,
     title: String,
@@ -442,9 +590,8 @@ class SheerLutEngineTest {
   }
 
   /**
-   * Mirrors `sampleLut3D` in SheerGlPreviewProcessor.FRAGMENT_SHADER, reading RGBA8 bytes
-   * from `lut.toRgbaByteBuffer()` and performing OpenGL ES `GL_LINEAR` 2D bilinear fetches
-   * on the two blue slice tiles followed by `mix(col0, col1, sliceFrac)`.
+   * Mirrors `sampleLut3D` in SheerGlPreviewProcessor.FRAGMENT_SHADER using normalized `[0, 1]`
+   * tile-step uniforms and optional IEEE binary16 (`mediump`) rounding simulation.
    */
   private fun sampleAtlasLikeGlsl(
     lut: CubeLut,
@@ -453,32 +600,51 @@ class SheerLutEngineTest {
     g: Float,
     b: Float,
     outRgb: FloatArray,
+    simulateMediump: Boolean = false,
   ) {
-    val nr = ((r - lut.domainMin[0]) * lut.domainInvRange[0]).coerceIn(0f, 1f)
-    val ng = ((g - lut.domainMin[1]) * lut.domainInvRange[1]).coerceIn(0f, 1f)
-    val nb = ((b - lut.domainMin[2]) * lut.domainInvRange[2]).coerceIn(0f, 1f)
+    fun q(v: Float): Float {
+      if (!simulateMediump || v == 0f) return v
+      // Simulate IEEE-754 binary16 (10-bit mantissa) quantization
+      val absV = kotlin.math.abs(v)
+      val exp = floor(kotlin.math.log2(absV.toDouble())).toInt()
+      val scale = Math.pow(2.0, (10 - exp).toDouble()).toFloat()
+      return kotlin.math.round(v * scale) / scale
+    }
+
+    val nr = q(((r - lut.domainMinR) * lut.domainInvRangeR).coerceIn(0f, 1f))
+    val ng = q(((g - lut.domainMinG) * lut.domainInvRangeG).coerceIn(0f, 1f))
+    val nb = q(((b - lut.domainMinB) * lut.domainInvRangeB).coerceIn(0f, 1f))
 
     val maxIndex = (lut.size - 1).toFloat()
-    val blueCoord = nb * maxIndex
+    val blueCoord = q(nb * maxIndex)
     val slice0 = floor(blueCoord)
     val slice1 = min(slice0 + 1f, maxIndex)
-    val sliceFrac = blueCoord - slice0
+    val sliceFrac = q(blueCoord - slice0)
 
     val cols = lut.gridCols.toFloat()
-    val q0x = slice0 % cols
-    val q0y = floor(slice0 / cols)
-    val q1x = slice1 % cols
-    val q1y = floor(slice1 / cols)
+    val r0 = floor((slice0 + 0.1f) / cols)
+    val c0Tile = floor(slice0 - r0 * cols + 0.5f)
+    val r1 = floor((slice1 + 0.1f) / cols)
+    val c1Tile = floor(slice1 - r1 * cols + 0.5f)
 
-    val u0 = (q0x * lut.size + 0.5f + nr * maxIndex) / lut.atlasWidth.toFloat()
-    val v0 = (q0y * lut.size + 0.5f + ng * maxIndex) / lut.atlasHeight.toFloat()
-    val u1 = (q1x * lut.size + 0.5f + nr * maxIndex) / lut.atlasWidth.toFloat()
-    val v1 = (q1y * lut.size + 0.5f + ng * maxIndex) / lut.atlasHeight.toFloat()
+    val atlasW = lut.atlasWidth.toFloat()
+    val atlasH = lut.atlasHeight.toFloat()
+    val stepX = q(lut.size / atlasW)
+    val stepY = q(lut.size / atlasH)
+    val scaleX = q(maxIndex / atlasW)
+    val scaleY = q(maxIndex / atlasH)
+    val halfX = q(0.5f / atlasW)
+    val halfY = q(0.5f / atlasH)
 
-    val c0 = sampleTexture2DLinear(atlas, lut.atlasWidth, lut.atlasHeight, u0, v0)
-    val c1 = sampleTexture2DLinear(atlas, lut.atlasWidth, lut.atlasHeight, u1, v1)
+    val u0 = q(q(c0Tile * stepX) + halfX + q(nr * scaleX))
+    val v0 = q(q(r0 * stepY) + halfY + q(ng * scaleY))
+    val u1 = q(q(c1Tile * stepX) + halfX + q(nr * scaleX))
+    val v1 = q(q(r1 * stepY) + halfY + q(ng * scaleY))
+
+    val col0 = sampleTexture2DLinear(atlas, lut.atlasWidth, lut.atlasHeight, u0, v0)
+    val col1 = sampleTexture2DLinear(atlas, lut.atlasWidth, lut.atlasHeight, u1, v1)
     for (i in 0..2) {
-      outRgb[i] = (c0[i] + (c1[i] - c0[i]) * sliceFrac).coerceIn(0f, 1f)
+      outRgb[i] = (col0[i] + (col1[i] - col0[i]) * sliceFrac).coerceIn(0f, 1f)
     }
   }
 
@@ -489,14 +655,16 @@ class SheerLutEngineTest {
     u: Float,
     v: Float,
   ): FloatArray {
-    val tx = u.coerceIn(0f, 1f) * width - 0.5f
-    val ty = v.coerceIn(0f, 1f) * height - 0.5f
+    // OpenGL GL_CLAMP_TO_EDGE clamps sample coordinates to [0.5/size, 1 - 0.5/size],
+    // keeping texel-space lookup centers within [0, size - 1].
+    val tx = (u * width - 0.5f).coerceIn(0f, (width - 1).toFloat())
+    val ty = (v * height - 0.5f).coerceIn(0f, (height - 1).toFloat())
     val x0 = floor(tx).toInt().coerceIn(0, width - 1)
     val y0 = floor(ty).toInt().coerceIn(0, height - 1)
     val x1 = (x0 + 1).coerceIn(0, width - 1)
     val y1 = (y0 + 1).coerceIn(0, height - 1)
-    val fx = (tx - floor(tx)).coerceIn(0f, 1f)
-    val fy = (ty - floor(ty)).coerceIn(0f, 1f)
+    val fx = (tx - x0).coerceIn(0f, 1f)
+    val fy = (ty - y0).coerceIn(0f, 1f)
 
     fun readTexel(x: Int, y: Int, ch: Int): Float {
       val idx = ((y * width) + x) * 4 + ch

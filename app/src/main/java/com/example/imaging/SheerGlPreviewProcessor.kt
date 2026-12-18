@@ -64,6 +64,8 @@ class SheerGlPreviewProcessor(
   private var oesTextureId = 0
   private var lutTextureId = 0
   private var uploadedLut: CubeLut? = null
+  private var maxTextureSize = 0
+  private var supportsFragmentHighp = true
 
   private var aPositionLoc = -1
   private var aTexCoordLoc = -1
@@ -75,7 +77,9 @@ class SheerGlPreviewProcessor(
   private var uLutIntensityLoc = -1
   private var uLutSizeLoc = -1
   private var uLutColsLoc = -1
-  private var uLutTexSizeLoc = -1
+  private var uLutTileStepLoc = -1
+  private var uLutSampleScaleLoc = -1
+  private var uLutHalfTexelLoc = -1
   private var uLutDomainMinLoc = -1
   private var uLutDomainInvRangeLoc = -1
   private var uMonoEnabledLoc = -1
@@ -295,6 +299,18 @@ class SheerGlPreviewProcessor(
       if (activeLut != null) {
         val lut = activeLut.lut
         if (uploadedLut != lut) {
+          if (maxTextureSize > 0 &&
+            (lut.atlasWidth > maxTextureSize || lut.atlasHeight > maxTextureSize)
+          ) {
+            error(
+              "LUT atlas ${lut.atlasWidth}x${lut.atlasHeight} exceeds GPU GL_MAX_TEXTURE_SIZE=$maxTextureSize",
+            )
+          }
+          if (!supportsFragmentHighp) {
+            error(
+              "GPU lacks fragment highp float precision required for ${lut.size}^3 LUT preview",
+            )
+          }
           GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
           val lutBuffer = lut.toRgbaByteBuffer()
           GLES20.glTexImage2D(
@@ -308,26 +324,37 @@ class SheerGlPreviewProcessor(
             GLES20.GL_UNSIGNED_BYTE,
             lutBuffer,
           )
+          val uploadErr = GLES20.glGetError()
+          if (uploadErr != GLES20.GL_NO_ERROR) {
+            error("LUT glTexImage2D failed: 0x${Integer.toHexString(uploadErr)}")
+          }
           uploadedLut = lut
         }
+        val atlasW = lut.atlasWidth.toFloat()
+        val atlasH = lut.atlasHeight.toFloat()
+        val maxIdx = (lut.size - 1).toFloat()
         GLES20.glUniform1f(uLutEnabledLoc, 1f)
         GLES20.glUniform1f(uLutIntensityLoc, activeLut.intensity)
         GLES20.glUniform1f(uLutSizeLoc, lut.size.toFloat())
         GLES20.glUniform1f(uLutColsLoc, lut.gridCols.toFloat())
-        GLES20.glUniform2f(uLutTexSizeLoc, lut.atlasWidth.toFloat(), lut.atlasHeight.toFloat())
-        GLES20.glUniform3f(uLutDomainMinLoc, lut.domainMin[0], lut.domainMin[1], lut.domainMin[2])
+        GLES20.glUniform2f(uLutTileStepLoc, lut.size / atlasW, lut.size / atlasH)
+        GLES20.glUniform2f(uLutSampleScaleLoc, maxIdx / atlasW, maxIdx / atlasH)
+        GLES20.glUniform2f(uLutHalfTexelLoc, 0.5f / atlasW, 0.5f / atlasH)
+        GLES20.glUniform3f(uLutDomainMinLoc, lut.domainMinR, lut.domainMinG, lut.domainMinB)
         GLES20.glUniform3f(
           uLutDomainInvRangeLoc,
-          lut.domainInvRange[0],
-          lut.domainInvRange[1],
-          lut.domainInvRange[2],
+          lut.domainInvRangeR,
+          lut.domainInvRangeG,
+          lut.domainInvRangeB,
         )
       } else {
         GLES20.glUniform1f(uLutEnabledLoc, 0f)
         GLES20.glUniform1f(uLutIntensityLoc, 0f)
         GLES20.glUniform1f(uLutSizeLoc, 2f)
         GLES20.glUniform1f(uLutColsLoc, 2f)
-        GLES20.glUniform2f(uLutTexSizeLoc, 1f, 1f)
+        GLES20.glUniform2f(uLutTileStepLoc, 0.5f, 1.0f)
+        GLES20.glUniform2f(uLutSampleScaleLoc, 0.25f, 0.5f)
+        GLES20.glUniform2f(uLutHalfTexelLoc, 0.125f, 0.25f)
         GLES20.glUniform3f(uLutDomainMinLoc, 0f, 0f, 0f)
         GLES20.glUniform3f(uLutDomainInvRangeLoc, 1f, 1f, 1f)
       }
@@ -468,7 +495,9 @@ class SheerGlPreviewProcessor(
     uLutIntensityLoc = GLES20.glGetUniformLocation(glProgram, "uLutIntensity")
     uLutSizeLoc = GLES20.glGetUniformLocation(glProgram, "uLutSize")
     uLutColsLoc = GLES20.glGetUniformLocation(glProgram, "uLutCols")
-    uLutTexSizeLoc = GLES20.glGetUniformLocation(glProgram, "uLutTexSize")
+    uLutTileStepLoc = GLES20.glGetUniformLocation(glProgram, "uLutTileStep")
+    uLutSampleScaleLoc = GLES20.glGetUniformLocation(glProgram, "uLutSampleScale")
+    uLutHalfTexelLoc = GLES20.glGetUniformLocation(glProgram, "uLutHalfTexel")
     uLutDomainMinLoc = GLES20.glGetUniformLocation(glProgram, "uLutDomainMin")
     uLutDomainInvRangeLoc = GLES20.glGetUniformLocation(glProgram, "uLutDomainInvRange")
     uMonoEnabledLoc = GLES20.glGetUniformLocation(glProgram, "uMonoEnabled")
@@ -479,6 +508,38 @@ class SheerGlPreviewProcessor(
     uHighlightRollOffLoc = GLES20.glGetUniformLocation(glProgram, "uHighlightRollOff")
     uNoiseAmountLoc = GLES20.glGetUniformLocation(glProgram, "uNoiseAmount")
     uResolutionLoc = GLES20.glGetUniformLocation(glProgram, "uResolution")
+
+    val maxTexParams = IntArray(1)
+    GLES20.glGetIntegerv(GLES20.GL_MAX_TEXTURE_SIZE, maxTexParams, 0)
+    maxTextureSize = maxTexParams[0]
+
+    val highpRange = IntArray(2)
+    val highpPrecision = IntArray(1)
+    val medpRange = IntArray(2)
+    val medpPrecision = IntArray(1)
+    GLES20.glGetShaderPrecisionFormat(
+      GLES20.GL_FRAGMENT_SHADER,
+      GLES20.GL_HIGH_FLOAT,
+      highpRange,
+      0,
+      highpPrecision,
+      0,
+    )
+    GLES20.glGetShaderPrecisionFormat(
+      GLES20.GL_FRAGMENT_SHADER,
+      GLES20.GL_MEDIUM_FLOAT,
+      medpRange,
+      0,
+      medpPrecision,
+      0,
+    )
+    // Only evaluate when GL driver reports real precision info (avoid stubbed 0 values in JVM tests).
+    supportsFragmentHighp =
+      if (medpPrecision[0] > 0 || highpPrecision[0] > 0) {
+        highpPrecision[0] > 0
+      } else {
+        true
+      }
 
     val textures = IntArray(2)
     GLES20.glGenTextures(2, textures, 0)
@@ -683,7 +744,9 @@ class SheerGlPreviewProcessor(
       uniform float uLutIntensity;
       uniform float uLutSize;
       uniform float uLutCols;
-      uniform vec2 uLutTexSize;
+      uniform vec2 uLutTileStep;
+      uniform vec2 uLutSampleScale;
+      uniform vec2 uLutHalfTexel;
       uniform vec3 uLutDomainMin;
       uniform vec3 uLutDomainInvRange;
 
@@ -721,6 +784,12 @@ class SheerGlPreviewProcessor(
         return clamp(tone, 0.0, 1.0);
       }
 
+      vec2 tileCoordsForSlice(float slice) {
+        float row = floor((slice + 0.1) / uLutCols);
+        float col = floor(slice - row * uLutCols + 0.5);
+        return vec2(col, row);
+      }
+
       vec3 sampleLut3D(vec3 rgb) {
         vec3 norm = clamp((rgb - uLutDomainMin) * uLutDomainInvRange, 0.0, 1.0);
         float maxIndex = uLutSize - 1.0;
@@ -729,11 +798,11 @@ class SheerGlPreviewProcessor(
         float slice1 = min(slice0 + 1.0, maxIndex);
         float sliceFrac = blueCoord - slice0;
 
-        vec2 quad0 = vec2(mod(slice0, uLutCols), floor(slice0 / uLutCols));
-        vec2 quad1 = vec2(mod(slice1, uLutCols), floor(slice1 / uLutCols));
+        vec2 quad0 = tileCoordsForSlice(slice0);
+        vec2 quad1 = tileCoordsForSlice(slice1);
 
-        vec2 uv0 = (quad0 * uLutSize + 0.5 + norm.rg * maxIndex) / uLutTexSize;
-        vec2 uv1 = (quad1 * uLutSize + 0.5 + norm.rg * maxIndex) / uLutTexSize;
+        vec2 uv0 = quad0 * uLutTileStep + uLutHalfTexel + norm.rg * uLutSampleScale;
+        vec2 uv1 = quad1 * uLutTileStep + uLutHalfTexel + norm.rg * uLutSampleScale;
 
         vec3 col0 = texture2D(uLutTexture, uv0).rgb;
         vec3 col1 = texture2D(uLutTexture, uv1).rgb;
