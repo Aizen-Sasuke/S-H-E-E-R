@@ -5,11 +5,13 @@ import android.net.Uri
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -169,6 +171,9 @@ class SheerUiRobolectricTest {
     }
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("camera_collection_screen").assertIsDisplayed()
+    composeTestRule
+      .onNodeWithTag("collection_preset_list")
+      .performScrollToNode(hasTestTag("collection_preset_card_sh_02"))
     composeTestRule.onNodeWithTag("collection_preset_card_sh_02").performClick()
     assertEquals("sh_02", selectedId)
   }

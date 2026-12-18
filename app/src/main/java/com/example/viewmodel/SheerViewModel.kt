@@ -10,6 +10,7 @@ import com.example.camera.SheerCameraController
 import com.example.data.SheerGalleryRepository
 import com.example.data.SheerSettingsRepository
 import com.example.imaging.SheerImagingProfiles
+import com.example.imaging.SheerLutRepository
 import com.example.model.AspectRatioOption
 import com.example.model.CameraLensFacing
 import com.example.model.CameraPreset
@@ -19,6 +20,7 @@ import com.example.model.SheerPhoto
 import com.example.model.SheerPresets
 import com.example.model.SheerSettings
 import com.example.model.TimerOption
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,6 +31,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class SheerUiState(
   val hasCameraPermission: Boolean = false,
@@ -61,6 +64,7 @@ class SheerViewModel internal constructor(
   private val galleryRepository: SheerGalleryRepository,
   val cameraController: SheerCameraController,
   refreshOnInit: Boolean = true,
+  private val lutRepository: SheerLutRepository = SheerImagingProfiles.initialize(application),
 ) : AndroidViewModel(application) {
 
   constructor(application: Application) : this(
@@ -69,6 +73,7 @@ class SheerViewModel internal constructor(
     galleryRepository = SheerGalleryRepository(application),
     cameraController = SheerCameraController(application),
     refreshOnInit = true,
+    lutRepository = SheerImagingProfiles.initialize(application),
   )
 
   val settings: StateFlow<SheerSettings> =
@@ -84,17 +89,21 @@ class SheerViewModel internal constructor(
   val uiState: StateFlow<SheerUiState> = _uiState.asStateFlow()
 
   private var timerJob: Job? = null
+  private var profileLoadJob: Job? = null
 
   init {
     viewModelScope.launch {
       val initialSettings = settingsRepository.settingsFlow.first()
       val initialPreset = settingsRepository.selectedPresetIdFlow.first()
-      cameraController.setImagingProfile(SheerImagingProfiles.forPresetId(initialPreset))
       _uiState.update {
         it.copy(
           aspectRatio = initialSettings.defaultAspectRatio,
           selectedPresetId = initialPreset,
         )
+      }
+      applyPresetProfile(initialPreset)
+      launch(Dispatchers.IO) {
+        runCatching { lutRepository.preload(SheerImagingProfiles.ALL_LUT_ASSETS) }
       }
     }
     if (refreshOnInit) {
@@ -134,14 +143,55 @@ class SheerViewModel internal constructor(
 
   fun selectPreset(preset: CameraPreset) {
     if (_uiState.value.isCapturing) return
-    cameraController.setImagingProfile(SheerImagingProfiles.forPresetId(preset.id))
-    viewModelScope.launch { settingsRepository.updateSelectedPresetId(preset.id) }
     _uiState.update {
       it.copy(
         selectedPresetId = preset.id,
         aspectRatio = preset.recommendedAspect,
       )
     }
+    viewModelScope.launch { settingsRepository.updateSelectedPresetId(preset.id) }
+    applyPresetProfile(preset.id)
+  }
+
+  private fun applyPresetProfile(presetId: String) {
+    profileLoadJob?.cancel()
+    if (SheerImagingProfiles.isCached(presetId, lutRepository)) {
+      try {
+        cameraController.setImagingProfile(SheerImagingProfiles.forPresetId(presetId, lutRepository))
+      } catch (t: Throwable) {
+        _uiState.update {
+          it.copy(
+            statusMessage =
+              t.localizedMessage?.takeIf { msg -> msg.isNotBlank() }
+                ?: "Unable to load camera imaging profile.",
+          )
+        }
+      }
+      return
+    }
+
+    profileLoadJob =
+      viewModelScope.launch {
+        try {
+          val resolved =
+            withContext(Dispatchers.IO) {
+              SheerImagingProfiles.forPresetId(presetId, lutRepository)
+            }
+          if (_uiState.value.selectedPresetId == presetId) {
+            cameraController.setImagingProfile(resolved)
+          }
+        } catch (t: Throwable) {
+          if (_uiState.value.selectedPresetId == presetId) {
+            _uiState.update {
+              it.copy(
+                statusMessage =
+                  t.localizedMessage?.takeIf { msg -> msg.isNotBlank() }
+                    ?: "Unable to load camera imaging profile.",
+              )
+            }
+          }
+        }
+      }
   }
 
   fun toggleSecondaryPanel(panel: SecondaryPanel) {
@@ -216,7 +266,6 @@ class SheerViewModel internal constructor(
     val snapshot = _uiState.value
     val currentPreset = snapshot.selectedPreset
     val captureAspect = snapshot.aspectRatio
-    val captureProfile = SheerImagingProfiles.forPresetId(currentPreset.id)
 
     _uiState.update {
       it.copy(
@@ -234,6 +283,10 @@ class SheerViewModel internal constructor(
       onSuccess = {
         viewModelScope.launch {
           try {
+            val captureProfile =
+              withContext(Dispatchers.IO) {
+                SheerImagingProfiles.forPresetId(currentPreset.id, lutRepository)
+              }
             val savedPhoto =
               galleryRepository.finalizeCapturedPhoto(
                 tempCaptureFile = tempCaptureFile,
@@ -257,7 +310,7 @@ class SheerViewModel internal constructor(
                 isCapturing = false,
                 statusMessage =
                   t.localizedMessage?.takeIf { msg -> msg.isNotBlank() }
-                    ?: "Unable to process and save ${currentPreset.code} photo.",
+                    ?: "Unable to process and save ${currentPreset.name} photo.",
               )
             }
           }
@@ -325,6 +378,7 @@ class SheerViewModel internal constructor(
   override fun onCleared() {
     super.onCleared()
     timerJob?.cancel()
+    profileLoadJob?.cancel()
     cameraController.unbind()
   }
 }

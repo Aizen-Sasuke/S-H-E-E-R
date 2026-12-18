@@ -361,7 +361,13 @@ fun SheerPresetSelector(
       val isSelected = preset.id == selectedPresetId
       val interactionSource = remember { MutableInteractionSource() }
       val isPressed by interactionSource.collectIsPressedAsState()
-      val cdPreset = stringResource(R.string.cd_preset_item, "${preset.code} ${preset.name}")
+      val eyebrowLabel =
+        if (preset.code.equals(preset.name, ignoreCase = true)) preset.toneLabel.uppercase()
+        else preset.code
+      val cdPresetText =
+        if (preset.code.equals(preset.name, ignoreCase = true)) preset.name
+        else "${preset.code} ${preset.name}"
+      val cdPreset = stringResource(R.string.cd_preset_item, cdPresetText)
 
       Surface(
         onClick = { onPresetSelected(preset) },
@@ -392,7 +398,7 @@ fun SheerPresetSelector(
           horizontalAlignment = Alignment.Start,
         ) {
           Text(
-            text = preset.code,
+            text = eyebrowLabel,
             style = SheerTheme.typography.metadata,
             color = if (isSelected) SheerColors.Champagne else SheerColors.MutedGrey,
           )

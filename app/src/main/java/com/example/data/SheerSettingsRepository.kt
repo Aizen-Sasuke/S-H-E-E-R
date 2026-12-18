@@ -44,7 +44,7 @@ class SheerSettingsRepository(private val context: Context) {
 
   val selectedPresetIdFlow: Flow<String> =
     context.sheerDataStore.data.map { prefs ->
-      prefs[Keys.SELECTED_PRESET_ID] ?: SheerPresets.all.first().id
+      SheerPresets.normalizePresetId(prefs[Keys.SELECTED_PRESET_ID])
     }
 
   suspend fun updateShowGrid(enabled: Boolean) {

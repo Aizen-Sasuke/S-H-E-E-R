@@ -90,7 +90,8 @@ fun CameraCollectionScreen(
         modifier =
           Modifier
             .fillMaxSize()
-            .padding(innerPadding),
+            .padding(innerPadding)
+            .testTag("collection_preset_list"),
         contentPadding =
           PaddingValues(
             horizontal = SheerTheme.spacing.screenHorizontal,
@@ -148,8 +149,11 @@ private fun PresetEditorialCard(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
+        val badgeCode =
+          if (preset.code.equals(preset.name, ignoreCase = true)) preset.toneLabel.uppercase()
+          else preset.code
         Text(
-          text = preset.code,
+          text = badgeCode,
           style = SheerTheme.typography.metadata,
           color = if (selected) SheerColors.Champagne else SheerColors.MutedGrey,
         )

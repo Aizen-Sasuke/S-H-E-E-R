@@ -65,14 +65,37 @@ object SheerPresets {
   val all: List<CameraPreset> =
     listOf(
       CameraPreset(
-        id = "sh_01",
-        code = "SH-01",
-        name = "Daylight 200",
-        subtitle = "Neutral editorial clarity",
-        filmNote = "Balanced midtones with restrained highlight roll-off for everyday light.",
+        id = "june",
+        code = "JUNE",
+        name = "June",
+        subtitle = "Daylight compact",
+        filmNote =
+          "Everyday early-2000s compact clarity with warm-neutral tones, natural skin, and open highlights.",
         recommendedAspect = AspectRatioOption.RATIO_4_3,
         grainLabel = "Fine",
-        toneLabel = "Neutral Warm",
+        toneLabel = "Daylight",
+      ),
+      CameraPreset(
+        id = "mabel",
+        code = "MABEL",
+        name = "Mabel",
+        subtitle = "Direct-flash snapshot",
+        filmNote =
+          "Punchy indoor snapshot contrast with cool slate shadows, controlled reds, and crisp highlights.",
+        recommendedAspect = AspectRatioOption.RATIO_4_3,
+        grainLabel = "Subtle",
+        toneLabel = "Snapshot",
+      ),
+      CameraPreset(
+        id = "frankie",
+        code = "FRANKIE",
+        name = "Frankie",
+        subtitle = "Warm tungsten low-light",
+        filmNote =
+          "Amber-ivory evening warmth with forgiving shadows, restrained darks, and gentle low-light grain.",
+        recommendedAspect = AspectRatioOption.RATIO_4_3,
+        grainLabel = "Medium",
+        toneLabel = "Tungsten",
       ),
       CameraPreset(
         id = "sh_02",
@@ -84,39 +107,20 @@ object SheerPresets {
         grainLabel = "Medium",
         toneLabel = "Monochrome",
       ),
-      CameraPreset(
-        id = "sh_03",
-        code = "SH-03",
-        name = "Tungsten 160",
-        subtitle = "Evening architectural warmth",
-        filmNote = "Calibrated for indoor tungsten and twilight sodium streetlamps.",
-        recommendedAspect = AspectRatioOption.RATIO_16_9,
-        grainLabel = "Subtle",
-        toneLabel = "Champagne Shift",
-      ),
-      CameraPreset(
-        id = "sh_04",
-        code = "SH-04",
-        name = "Square 6x6",
-        subtitle = "Medium-format geometry",
-        filmNote = "Deliberate 1:1 framing with soft shadow density for quiet portraits.",
-        recommendedAspect = AspectRatioOption.RATIO_1_1,
-        grainLabel = "Fine",
-        toneLabel = "Soft Matte",
-      ),
-      CameraPreset(
-        id = "sh_05",
-        code = "SH-05",
-        name = "Nocturne 800",
-        subtitle = "Low-light ambient texture",
-        filmNote = "Open shadows and natural grain character after dusk.",
-        recommendedAspect = AspectRatioOption.RATIO_4_3,
-        grainLabel = "Pronounced",
-        toneLabel = "Cool Graphite",
-      ),
     )
 
-  fun findById(id: String): CameraPreset = all.firstOrNull { it.id == id } ?: all.first()
+  fun normalizePresetId(id: String?): String =
+    when (id) {
+      "june", "mabel", "frankie", "sh_02" -> id
+      "sh_01" -> "june"
+      "sh_03" -> "frankie"
+      else -> all.first().id
+    }
+
+  fun findById(id: String): CameraPreset {
+    val normalized = normalizePresetId(id)
+    return all.firstOrNull { it.id == normalized } ?: all.first()
+  }
 }
 
 data class SheerPhoto(

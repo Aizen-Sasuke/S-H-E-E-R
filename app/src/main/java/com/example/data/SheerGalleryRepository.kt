@@ -62,7 +62,7 @@ class SheerGalleryRepository internal constructor(
       try {
         val timestampMs = System.currentTimeMillis()
         val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(timestampMs))
-        val safeCode = presetCode.replace("-", "")
+        val safeCode = presetCode.replace("-", "").uppercase(Locale.US)
         val displayName = "SHEER_${safeCode}_$timestamp"
 
         if (!imagingProfile.isIdentity && tempCaptureFile.exists() && tempCaptureFile.length() > 0L) {
@@ -81,7 +81,11 @@ class SheerGalleryRepository internal constructor(
         }
 
         val profileLabel =
-          if (presetName.isNotBlank()) "SHEER $presetCode $presetName" else "SHEER $presetCode"
+          if (presetName.isNotBlank() && !presetName.equals(presetCode, ignoreCase = true)) {
+            "SHEER $presetCode $presetName"
+          } else {
+            "SHEER ${presetName.ifBlank { presetCode }}"
+          }
 
         val processed =
           SheerImageProcessor.processCapturedJpeg(
@@ -107,6 +111,7 @@ class SheerGalleryRepository internal constructor(
 
         val sourceToPersist = processed.outputFile
         val sizeBytes = sourceToPersist.length()
+        val resolvedProfileCode = parseProfileCode(displayName) ?: presetCode
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
           saveToMediaStoreQPlus(
@@ -116,7 +121,7 @@ class SheerGalleryRepository internal constructor(
             height = processed.orientedHeight,
             sizeBytes = sizeBytes,
             dateAddedSeconds = timestampMs / 1000L,
-            profileCode = presetCode,
+            profileCode = resolvedProfileCode,
           )
         } else {
           saveToLegacyStorage(
@@ -125,7 +130,7 @@ class SheerGalleryRepository internal constructor(
             width = processed.orientedWidth,
             height = processed.orientedHeight,
             dateAddedSeconds = timestampMs / 1000L,
-            profileCode = presetCode,
+            profileCode = resolvedProfileCode,
           )
         }
       } finally {
@@ -394,10 +399,19 @@ class SheerGalleryRepository internal constructor(
   }
 
   companion object {
+    private val LEGACY_CODE_REGEX = Regex("SHEER_(SH)(\\d{2})", RegexOption.IGNORE_CASE)
+    private val CAMERA_NAME_REGEX =
+      Regex("SHEER_(JUNE|MABEL|FRANKIE)(?:_|\\b)", RegexOption.IGNORE_CASE)
+
     fun parseProfileCode(displayName: String): String? {
-      val regex = Regex("SHEER_(SH)(\\d{2})", RegexOption.IGNORE_CASE)
-      val match = regex.find(displayName) ?: return null
-      return "${match.groupValues[1].uppercase()}-${match.groupValues[2]}"
+      LEGACY_CODE_REGEX.find(displayName)?.let { match ->
+        return "${match.groupValues[1].uppercase(Locale.US)}-${match.groupValues[2]}"
+      }
+      CAMERA_NAME_REGEX.find(displayName)?.let { match ->
+        return match.groupValues[1].lowercase(Locale.US)
+          .replaceFirstChar { it.titlecase(Locale.US) }
+      }
+      return null
     }
   }
 }

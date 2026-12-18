@@ -226,14 +226,24 @@ class SheerImagingEngineTest {
   }
 
   @Test
-  fun `only sh_02 is active imaging profile while others stay identity`() {
-    val mono = SheerImagingProfiles.forPresetId("sh_02")
+  fun `june, mabel, frankie, and sh_02 are active imaging profiles while neutral stays identity`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val lutRepo = com.example.imaging.SheerLutRepository(context)
+
+    val mono = SheerImagingProfiles.forPresetId("sh_02", lutRepo)
     assertFalse(mono.isIdentity)
     assertTrue(mono.isProcessingEnabled)
     assertEquals("sh_02", mono.id)
 
-    listOf("sh_01", "sh_03", "sh_04", "sh_05").forEach { id ->
-      val spec = SheerImagingProfiles.forPresetId(id)
+    listOf("june", "mabel", "frankie").forEach { id ->
+      val spec = SheerImagingProfiles.forPresetId(id, lutRepo)
+      assertFalse("Expected $id to be an active imaging profile", spec.isIdentity)
+      assertTrue(spec.isProcessingEnabled)
+      assertEquals(id, spec.id)
+    }
+
+    listOf("neutral", "unmapped_id").forEach { id ->
+      val spec = SheerImagingProfiles.forPresetId(id, lutRepo)
       assertTrue("Expected $id to remain unprocessed identity", spec.isIdentity)
     }
   }
