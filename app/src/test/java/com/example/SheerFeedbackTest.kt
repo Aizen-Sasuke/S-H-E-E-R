@@ -263,6 +263,66 @@ class SheerFeedbackTest {
   }
 
   @Test
+  fun `mandatory shutter sound is never suppressed by custom cooldown during rapid captures`() {
+    var nowMs = 2_000L
+    val backend = FakeSoundBackend()
+    val policy = FakeShutterPolicy(isSystemShutterSoundMandatory = true, isRingerNormal = false)
+    val player =
+      SheerShutterSoundPlayer(
+        backend = backend,
+        policy = policy,
+        minIntervalMs = 120L,
+        clockMs = { nowMs },
+      )
+
+    // Back-to-back captures within the 120ms window must all invoke mandatory system playback
+    assertEquals(
+      ShutterSoundResult.PLAYED_SYSTEM_MANDATORY,
+      player.playCaptureShutter("june", userSoundEnabled = false),
+    )
+    nowMs += 10L
+    assertEquals(
+      ShutterSoundResult.PLAYED_SYSTEM_MANDATORY,
+      player.playCaptureShutter("mabel", userSoundEnabled = true),
+    )
+    nowMs += 25L
+    assertEquals(
+      ShutterSoundResult.PLAYED_SYSTEM_MANDATORY,
+      player.playCaptureShutter("frankie", userSoundEnabled = true),
+    )
+    assertEquals(3, backend.systemPlayCount)
+    assertTrue("Mandatory mode must never layer custom shutter audio", backend.playedCustom.isEmpty())
+    assertEquals(3, backend.stopAllCount)
+
+    // Switching from custom playback to mandatory immediately (<120ms) still fires mandatory sound
+    policy.isSystemShutterSoundMandatory = false
+    policy.isRingerNormal = true
+    nowMs += 200L
+    assertEquals(
+      ShutterSoundResult.PLAYED_CUSTOM,
+      player.playCaptureShutter("sh_02", userSoundEnabled = true),
+    )
+    assertEquals(listOf(ShutterSoundProfile.MONO), backend.playedCustom)
+
+    // Custom playback immediately after still respects cooldown
+    nowMs += 40L
+    assertEquals(
+      ShutterSoundResult.SKIPPED_COOLDOWN,
+      player.playCaptureShutter("june", userSoundEnabled = true),
+    )
+    assertEquals(1, backend.playedCustom.size)
+
+    // Mandatory mode at the exact same instant (still inside custom cooldown) must NOT be suppressed
+    policy.isSystemShutterSoundMandatory = true
+    assertEquals(
+      ShutterSoundResult.PLAYED_SYSTEM_MANDATORY,
+      player.playCaptureShutter("june", userSoundEnabled = false),
+    )
+    assertEquals(4, backend.systemPlayCount)
+    assertEquals(1, backend.playedCustom.size)
+  }
+
+  @Test
   fun `missing shutter audio resources fail gracefully and release cleanly`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val missingBackend = AndroidSoundPoolBackend(context, resourceProvider = { 0 })

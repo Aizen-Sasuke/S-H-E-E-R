@@ -260,7 +260,7 @@ class SheerShutterSoundPlayer internal constructor(
   )
 
   private val lock = Any()
-  private var lastPlayAtMs: Long = Long.MIN_VALUE
+  private var lastCustomPlayAtMs: Long = Long.MIN_VALUE
   private var released: Boolean = false
 
   val isSystemShutterSoundMandatory: Boolean
@@ -281,20 +281,16 @@ class SheerShutterSoundPlayer internal constructor(
   ): ShutterSoundResult {
     synchronized(lock) {
       if (released) return ShutterSoundResult.SKIPPED_ERROR
-      val now = clockMs()
-      if (lastPlayAtMs != Long.MIN_VALUE && now - lastPlayAtMs < minIntervalMs) {
-        return ShutterSoundResult.SKIPPED_COOLDOWN
-      }
 
-      // Mandatory OS/region shutter sound always takes precedence and prevents custom layering.
+      // Mandatory OS/region shutter sound always takes precedence and is never throttled by custom cooldown.
       if (policy.isSystemShutterSoundMandatory) {
         backend.stopAll()
         val played = runCatching { backend.playSystemMandatory() }.getOrDefault(false)
-        if (played) {
-          lastPlayAtMs = now
-          return ShutterSoundResult.PLAYED_SYSTEM_MANDATORY
+        return if (played) {
+          ShutterSoundResult.PLAYED_SYSTEM_MANDATORY
+        } else {
+          ShutterSoundResult.SKIPPED_ERROR
         }
-        return ShutterSoundResult.SKIPPED_ERROR
       }
 
       if (!userSoundEnabled) {
@@ -305,13 +301,18 @@ class SheerShutterSoundPlayer internal constructor(
         return ShutterSoundResult.SKIPPED_SILENT
       }
 
+      val now = clockMs()
+      if (lastCustomPlayAtMs != Long.MIN_VALUE && now - lastCustomPlayAtMs < minIntervalMs) {
+        return ShutterSoundResult.SKIPPED_COOLDOWN
+      }
+
       val profile = ShutterSoundProfile.forPresetId(presetId)
       backend.stopAll()
       val played = runCatching { backend.playCustom(profile) }.getOrDefault(false)
       if (!played) {
         return ShutterSoundResult.SKIPPED_MISSING_RESOURCE
       }
-      lastPlayAtMs = now
+      lastCustomPlayAtMs = now
       return ShutterSoundResult.PLAYED_CUSTOM
     }
   }
