@@ -161,6 +161,8 @@
     <string name="resolution_active_lens_label">Active lens sizes</string>
     <string name="resolution_no_sizes_yet">Open the camera once to inspect hardware JPEG sizes for this lens.</string>
     <string name="cd_physical_lens_button">Switch to %1$s lens (%2$s)</string>
+    <string name="cd_physical_lens_confirmed">Active %1$s sensor (%2$s)</string>
+    <string name="cd_zoom_target_button">Zoom target %1$s</string>
     <string name="lens_logical_switch_hint">Logical multi-camera zoom target</string>
     <string name="settings_antiflicker_title">Anti-flicker</string>
     <string name="settings_antiflicker_subtitle">Reduces banding under 50 Hz or 60 Hz artificial lighting</string>

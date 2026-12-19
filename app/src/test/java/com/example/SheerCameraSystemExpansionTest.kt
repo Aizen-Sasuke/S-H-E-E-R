@@ -530,7 +530,8 @@ class SheerCameraSystemExpansionTest {
       assertEquals("street_28", harness.viewModel.uiState.value.selectedPresetId)
       assertEquals(3.0f, harness.viewModel.uiState.value.zoomRatio, 0.01f)
       assertEquals(3.0f, harness.session.lastZoom, 0.01f)
-      assertEquals("phys_tele", harness.viewModel.uiState.value.activeLogicalLensId)
+      // Honest confirmation: zoom request alone must not claim the telephoto sensor is active.
+      assertEquals(null, harness.viewModel.uiState.value.activeLogicalLensId)
 
       // Switching virtual camera profile preserves zoom ratio clamped to range
       harness.viewModel.selectPreset(SheerPresets.findById("nokia"))

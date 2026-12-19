@@ -16,6 +16,7 @@ import android.view.Surface
 import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
@@ -41,14 +42,15 @@ import com.example.imaging.ImagingProfileSpec
 import com.example.imaging.SheerGlPreviewProcessor
 import com.example.imaging.SheerImagingProfiles
 import com.example.imaging.SheerPreviewCameraEffect
+import com.example.model.ActivePhysicalCameraState
 import com.example.model.AntiFlickerMode
 import com.example.model.AspectRatioOption
 import com.example.model.CameraLensFacing
 import com.example.model.FlashMode
 import com.example.model.LensSwitchStrategy
-import com.example.model.PhysicalLensClassifier
 import com.example.model.PhysicalLensInfo
 import com.example.model.PhysicalLensRole
+import com.example.model.PhysicalSensorConfirmation
 import com.example.model.ResolvedCaptureResolution
 import com.example.model.SheerResolutionResolver
 import com.example.model.SupportedResolution
@@ -78,6 +80,8 @@ sealed interface CameraBindState {
     val resolvedCaptureResolution: ResolvedCaptureResolution? = null,
     val liveZoomRatio: Float = 1.0f,
     val hasLogicalSubCameraSwitch: Boolean = false,
+    val activePhysicalCamera: ActivePhysicalCameraState = ActivePhysicalCameraState(),
+    val lensFallbackNotice: String? = null,
   ) : CameraBindState
 
   data class Unavailable(val reason: String) : CameraBindState
@@ -109,8 +113,14 @@ internal interface CameraSessionHandle {
     get() = null
   val currentZoomRatio: Float
     get() = 1.0f
+  val activePhysicalCameraState: ActivePhysicalCameraState
+    get() = ActivePhysicalCameraState()
+  val lensFallbackNotice: String?
+    get() = null
 
   fun observeZoomState(onZoomChanged: (Float) -> Unit) {}
+
+  fun observeActivePhysicalCamera(onChanged: (ActivePhysicalCameraState) -> Unit) {}
 
   fun setFlashMode(flashMode: FlashMode)
 
@@ -168,7 +178,11 @@ class SheerCameraController internal constructor(
   private val mainExecutor: Executor = defaultMainExecutor(),
 ) {
 
-  constructor(context: Context) : this(CameraXBackend(context.applicationContext))
+  constructor(context: Context) :
+    this(
+      backend = CameraXBackend(context.applicationContext, defaultMainExecutor()),
+      mainExecutor = defaultMainExecutor(),
+    )
 
   private val _bindState = MutableStateFlow<CameraBindState>(CameraBindState.Idle)
   val bindState: StateFlow<CameraBindState> = _bindState.asStateFlow()
@@ -385,6 +399,15 @@ class SheerCameraController internal constructor(
       }
     }
 
+    session.observeActivePhysicalCamera { physicalState ->
+      if (generation == bindGeneration) {
+        val current = _bindState.value
+        if (current is CameraBindState.Bound && current.activePhysicalCamera != physicalState) {
+          _bindState.value = current.copy(activePhysicalCamera = physicalState)
+        }
+      }
+    }
+
     val lenses = session.availableRearLenses
     _bindState.value =
       CameraBindState.Bound(
@@ -400,6 +423,8 @@ class SheerCameraController internal constructor(
         resolvedCaptureResolution = session.resolvedCaptureResolution,
         liveZoomRatio = clampedZoom,
         hasLogicalSubCameraSwitch = lenses.any { it.isLogicalSubCamera },
+        activePhysicalCamera = session.activePhysicalCameraState,
+        lensFallbackNotice = session.lensFallbackNotice,
       )
   }
 
@@ -567,7 +592,203 @@ private fun defaultMainExecutor(): Executor = Executor { runnable ->
   }
 }
 
-private class CameraXBackend(private val appContext: Context) : CameraBackend {
+internal data class BindAttemptResult(
+  val session: CameraSessionHandle,
+  val usedSelectorFallback: Boolean,
+  val usedEffectFallback: Boolean,
+)
+
+/**
+ * Separates camera-selector binding failures from genuine GPU / CameraEffect failures.
+ *
+ * A failed requested [CameraSelector] never invokes [onConfirmedEffectFailure] when the default
+ * camera binds cleanly with the preview effect enabled.
+ */
+internal fun executeSeparatedBind(
+  hasRequestedSelector: Boolean,
+  requestedSelectorMatchesHardware: Boolean,
+  usePreviewEffect: Boolean,
+  bindRequestedWithEffect: () -> CameraSessionHandle,
+  bindDefaultWithEffect: () -> CameraSessionHandle,
+  bindRequestedWithoutEffect: () -> CameraSessionHandle,
+  bindDefaultWithoutEffect: () -> CameraSessionHandle,
+  cleanupAfterFailedAttempt: () -> Unit,
+  onConfirmedEffectFailure: (Throwable) -> Unit,
+): BindAttemptResult {
+  fun bindDefaultWithEffectFallback(selectorFallback: Boolean): BindAttemptResult {
+    if (!usePreviewEffect) {
+      return BindAttemptResult(
+        session = bindDefaultWithoutEffect(),
+        usedSelectorFallback = selectorFallback,
+        usedEffectFallback = false,
+      )
+    }
+    return try {
+      BindAttemptResult(
+        session = bindDefaultWithEffect(),
+        usedSelectorFallback = selectorFallback,
+        usedEffectFallback = false,
+      )
+    } catch (effectFailure: Throwable) {
+      cleanupAfterFailedAttempt()
+      val noEffectSession = bindDefaultWithoutEffect()
+      onConfirmedEffectFailure(effectFailure)
+      BindAttemptResult(
+        session = noEffectSession,
+        usedSelectorFallback = selectorFallback,
+        usedEffectFallback = true,
+      )
+    }
+  }
+
+  if (!hasRequestedSelector) {
+    return bindDefaultWithEffectFallback(selectorFallback = false)
+  }
+
+  if (!requestedSelectorMatchesHardware) {
+    return bindDefaultWithEffectFallback(selectorFallback = true)
+  }
+
+  if (!usePreviewEffect) {
+    return try {
+      BindAttemptResult(
+        session = bindRequestedWithoutEffect(),
+        usedSelectorFallback = false,
+        usedEffectFallback = false,
+      )
+    } catch (_: Throwable) {
+      cleanupAfterFailedAttempt()
+      BindAttemptResult(
+        session = bindDefaultWithoutEffect(),
+        usedSelectorFallback = true,
+        usedEffectFallback = false,
+      )
+    }
+  }
+
+  return try {
+    BindAttemptResult(
+      session = bindRequestedWithEffect(),
+      usedSelectorFallback = false,
+      usedEffectFallback = false,
+    )
+  } catch (requestedFailure: Throwable) {
+    cleanupAfterFailedAttempt()
+    // First test the default camera WITH the GPU effect still enabled:
+    // if it succeeds, the error was strictly a lens/selector failure, NOT a GPU failure.
+    try {
+      BindAttemptResult(
+        session = bindDefaultWithEffect(),
+        usedSelectorFallback = true,
+        usedEffectFallback = false,
+      )
+    } catch (defaultEffectFailure: Throwable) {
+      cleanupAfterFailedAttempt()
+      // Both selectors failed with the effect enabled. Prefer the requested lens without effect
+      // if it works; otherwise fall back to the default camera without effect.
+      try {
+        val requestedNoEffect = bindRequestedWithoutEffect()
+        onConfirmedEffectFailure(requestedFailure)
+        BindAttemptResult(
+          session = requestedNoEffect,
+          usedSelectorFallback = false,
+          usedEffectFallback = true,
+        )
+      } catch (_: Throwable) {
+        cleanupAfterFailedAttempt()
+        val defaultNoEffect = bindDefaultWithoutEffect()
+        onConfirmedEffectFailure(defaultEffectFailure)
+        BindAttemptResult(
+          session = defaultNoEffect,
+          usedSelectorFallback = true,
+          usedEffectFallback = true,
+        )
+      }
+    }
+  }
+}
+
+internal data class ResolvedBoundCameraMetadata(
+  val activeLens: PhysicalLensInfo?,
+  val supportedResolutions: List<SupportedResolution>,
+  val resolvedCaptureResolution: ResolvedCaptureResolution,
+  val lensFallbackNotice: String?,
+)
+
+internal const val LENS_FALLBACK_NOTICE =
+  "Requested lens unavailable. Using default rear camera."
+
+internal fun resolveBoundCameraMetadata(
+  lensFacing: CameraLensFacing,
+  requestedRearCameraId: String?,
+  requestedLensWasStandaloneSelector: Boolean,
+  actualBoundCameraId: String?,
+  discoveredRearLenses: List<PhysicalLensInfo>,
+  usedSelectorFallback: Boolean,
+  actualSupportedResolutions: List<SupportedResolution>,
+  preferredCaptureResolutionKey: String,
+  targetAspectRatio: AspectRatioOption,
+): ResolvedBoundCameraMetadata {
+  val sanitizedResolutions = SheerResolutionResolver.sanitizeSupportedSizes(actualSupportedResolutions)
+  val resolvedResolution =
+    SheerResolutionResolver.resolvePreference(
+      preferredKey = preferredCaptureResolutionKey,
+      supportedSizes = sanitizedResolutions,
+      targetAspectRatio = targetAspectRatio,
+    )
+
+  if (lensFacing != CameraLensFacing.REAR) {
+    return ResolvedBoundCameraMetadata(
+      activeLens = null,
+      supportedResolutions = sanitizedResolutions,
+      resolvedCaptureResolution = resolvedResolution,
+      lensFallbackNotice = null,
+    )
+  }
+
+  val activeLens =
+    when {
+      actualBoundCameraId != null ->
+        discoveredRearLenses.firstOrNull {
+          !it.isLogicalSubCamera && it.cameraId == actualBoundCameraId
+        }
+          ?: discoveredRearLenses
+            .filter { it.isLogicalSubCamera && it.parentLogicalCameraId == actualBoundCameraId }
+            .let { children ->
+              children.firstOrNull { it.role == PhysicalLensRole.WIDE } ?: children.firstOrNull()
+            }
+          ?: discoveredRearLenses.firstOrNull { it.role == PhysicalLensRole.WIDE }
+          ?: discoveredRearLenses.firstOrNull()
+      else ->
+        discoveredRearLenses.firstOrNull { it.role == PhysicalLensRole.WIDE }
+          ?: discoveredRearLenses.firstOrNull()
+    }
+
+  val mismatchedStandalone =
+    requestedLensWasStandaloneSelector &&
+      requestedRearCameraId != null &&
+      actualBoundCameraId != null &&
+      actualBoundCameraId != requestedRearCameraId
+
+  val notice =
+    if (usedSelectorFallback || mismatchedStandalone) {
+      LENS_FALLBACK_NOTICE
+    } else {
+      null
+    }
+
+  return ResolvedBoundCameraMetadata(
+    activeLens = activeLens,
+    supportedResolutions = sanitizedResolutions,
+    resolvedCaptureResolution = resolvedResolution,
+    lensFallbackNotice = notice,
+  )
+}
+
+private class CameraXBackend(
+  private val appContext: Context,
+  private val mainExecutor: Executor,
+) : CameraBackend {
   override fun requestProvider(
     onSuccess: (CameraProviderHandle) -> Unit,
     onError: (Throwable) -> Unit,
@@ -577,7 +798,7 @@ private class CameraXBackend(private val appContext: Context) : CameraBackend {
       {
         try {
           val provider = providerFuture.get()
-          onSuccess(CameraXProviderHandle(appContext, provider))
+          onSuccess(CameraXProviderHandle(appContext, provider, mainExecutor))
         } catch (t: Throwable) {
           onError(t)
         }
@@ -591,6 +812,7 @@ private class CameraXBackend(private val appContext: Context) : CameraBackend {
 private class CameraXProviderHandle(
   private val appContext: Context,
   private val provider: ProcessCameraProvider,
+  private val mainExecutor: Executor,
 ) : CameraProviderHandle {
 
   override fun hasCamera(lensFacing: CameraLensFacing): Boolean =
@@ -609,7 +831,9 @@ private class CameraXProviderHandle(
     usePreviewEffect: Boolean,
     onPreviewEffectError: (Throwable) -> Unit,
   ): CameraSessionHandle {
-    val discoveredRearLenses = discoverRearLenses()
+    val discoveredRearLenses =
+      if (config.lensFacing == CameraLensFacing.REAR) discoverRearLenses() else emptyList()
+    val defaultSelector = config.lensFacing.toSelector()
     val targetLens =
       if (config.lensFacing == CameraLensFacing.REAR && config.selectedRearCameraId != null) {
         discoveredRearLenses.firstOrNull { it.cameraId == config.selectedRearCameraId }
@@ -617,31 +841,21 @@ private class CameraXProviderHandle(
         null
       }
 
-    val selectedSelector =
+    val requestedStandaloneSelector =
       if (config.lensFacing == CameraLensFacing.REAR &&
         targetLens != null &&
         targetLens.switchStrategy == LensSwitchStrategy.CAMERA_SELECTOR
       ) {
         selectorForCameraId(targetLens.cameraId)
       } else {
-        config.lensFacing.toSelector()
+        null
       }
 
-    val selectedCameraInfo =
-      runCatching {
-        val matches = selectedSelector.filter(provider.availableCameraInfos)
-        matches.firstOrNull()
-      }.getOrNull()
-
-    val supportedResolutions =
-      selectedCameraInfo?.let { querySupportedJpegSizes(it) } ?: emptyList()
-
-    val resolvedResolution =
-      SheerResolutionResolver.resolvePreference(
-        preferredKey = config.preferredCaptureResolutionKey,
-        supportedSizes = supportedResolutions,
-        targetAspectRatio = config.aspectRatio,
-      )
+    val requestedSelectorMatchesHardware =
+      requestedStandaloneSelector != null &&
+        runCatching {
+          requestedStandaloneSelector.filter(provider.availableCameraInfos).isNotEmpty()
+        }.getOrDefault(false)
 
     // Keep preview resolution decoupled from capture resolution so high-res stills don't bloat preview.
     val previewResolutionSelector =
@@ -652,26 +866,6 @@ private class CameraXProviderHandle(
             AspectRatioStrategy.FALLBACK_RULE_AUTO,
           ),
         )
-        .build()
-
-    val captureResolutionSelector =
-      ResolutionSelector.Builder()
-        .setAspectRatioStrategy(
-          AspectRatioStrategy(
-            config.aspectRatio.cameraXAspectRatio,
-            AspectRatioStrategy.FALLBACK_RULE_AUTO,
-          ),
-        )
-        .apply {
-          resolvedResolution.selected?.let { chosen ->
-            setResolutionStrategy(
-              ResolutionStrategy(
-                Size(chosen.width, chosen.height),
-                ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
-              ),
-            )
-          }
-        }
         .build()
 
     val viewPortRational =
@@ -688,14 +882,58 @@ private class CameraXProviderHandle(
         .setScaleType(ViewPort.FILL_CENTER)
         .build()
 
-    fun buildPreview(): Preview =
-      Preview.Builder()
-        .setResolutionSelector(previewResolutionSelector)
-        .setTargetRotation(config.displayRotation)
-        .build()
-        .also { it.surfaceProvider = surfaceProvider }
+    fun cameraIdForInfo(info: CameraInfo?): String? =
+      info?.let { runCatching { Camera2CameraInfo.from(it).cameraId }.getOrNull() }
 
-    fun buildImageCapture(): ImageCapture =
+    fun logicalChildIdsForCameraId(cameraId: String?): Set<String> {
+      if (cameraId == null || config.lensFacing != CameraLensFacing.REAR) return emptySet()
+      return discoveredRearLenses
+        .filter { it.isLogicalSubCamera && it.parentLogicalCameraId == cameraId }
+        .mapTo(mutableSetOf()) { it.cameraId }
+    }
+
+    fun resolveCaptureSelectorFor(selector: CameraSelector): ResolutionSelector {
+      val info = runCatching { selector.filter(provider.availableCameraInfos).firstOrNull() }.getOrNull()
+      val sizes = info?.let { querySupportedJpegSizes(it) } ?: emptyList()
+      val resolved =
+        SheerResolutionResolver.resolvePreference(
+          preferredKey = config.preferredCaptureResolutionKey,
+          supportedSizes = sizes,
+          targetAspectRatio = config.aspectRatio,
+        )
+      return ResolutionSelector.Builder()
+        .setAspectRatioStrategy(
+          AspectRatioStrategy(
+            config.aspectRatio.cameraXAspectRatio,
+            AspectRatioStrategy.FALLBACK_RULE_AUTO,
+          ),
+        )
+        .apply {
+          resolved.selected?.let { chosen ->
+            setResolutionStrategy(
+              ResolutionStrategy(
+                Size(chosen.width, chosen.height),
+                ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+              ),
+            )
+          }
+        }
+        .build()
+    }
+
+    fun buildPreview(tracker: ActivePhysicalCameraTracker): Preview {
+      val builder =
+        Preview.Builder()
+          .setResolutionSelector(previewResolutionSelector)
+          .setTargetRotation(config.displayRotation)
+      val callback = tracker.captureCallback
+      if (callback != null) {
+        Camera2Interop.Extender(builder).setSessionCaptureCallback(callback)
+      }
+      return builder.build().also { it.surfaceProvider = surfaceProvider }
+    }
+
+    fun buildImageCapture(captureResolutionSelector: ResolutionSelector): ImageCapture =
       ImageCapture.Builder()
         .setResolutionSelector(captureResolutionSelector)
         .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
@@ -703,88 +941,130 @@ private class CameraXProviderHandle(
         .setTargetRotation(config.displayRotation)
         .build()
 
-    val activeLens =
-      if (config.lensFacing == CameraLensFacing.REAR) {
-        targetLens
-          ?: discoveredRearLenses.firstOrNull { it.role == PhysicalLensRole.WIDE }
-          ?: discoveredRearLenses.firstOrNull()
-      } else {
-        null
-      }
-
-    fun bindWithoutEffect(): CameraSessionHandle {
-      val preview = buildPreview()
-      val imageCapture = buildImageCapture()
-      val fallbackGroup =
-        UseCaseGroup.Builder()
-          .addUseCase(preview)
-          .addUseCase(imageCapture)
-          .setViewPort(viewPort)
-          .build()
-
-      val camera =
-        try {
-          provider.bindToLifecycle(lifecycleOwner, selectedSelector, fallbackGroup)
-        } catch (selectorFailure: Throwable) {
-          if (selectedSelector != config.lensFacing.toSelector()) {
-            provider.unbindAll()
-            provider.bindToLifecycle(lifecycleOwner, config.lensFacing.toSelector(), fallbackGroup)
-          } else {
-            throw selectorFailure
-          }
-        }
-      return CameraXSessionHandle(
-        appContext = appContext,
-        camera = camera,
-        imageCapture = imageCapture,
-        previewProcessor = null,
-        availableRearLenses = discoveredRearLenses,
-        activeLens = activeLens,
-        supportedResolutions = supportedResolutions,
-        resolvedCaptureResolution = resolvedResolution,
-      )
-    }
-
-    if (!usePreviewEffect) {
-      return bindWithoutEffect()
-    }
-
-    val glProcessor = SheerGlPreviewProcessor(imagingProfile, onPreviewEffectError)
-    val previewEffect = SheerPreviewCameraEffect(glProcessor)
-
-    return try {
-      val preview = buildPreview()
-      val imageCapture = buildImageCapture()
-      val groupWithEffect =
-        UseCaseGroup.Builder()
-          .addUseCase(preview)
-          .addUseCase(imageCapture)
-          .setViewPort(viewPort)
-          .addEffect(previewEffect)
-          .build()
-
-      val camera =
-        provider.bindToLifecycle(
-          lifecycleOwner,
-          selectedSelector,
-          groupWithEffect,
+    fun bindOnce(
+      selector: CameraSelector,
+      withEffect: Boolean,
+      usedSelectorFallback: Boolean,
+    ): CameraSessionHandle {
+      val expectedInfo =
+        runCatching { selector.filter(provider.availableCameraInfos).firstOrNull() }.getOrNull()
+      val expectedCameraId = cameraIdForInfo(expectedInfo)
+      val expectedChildIds = logicalChildIdsForCameraId(expectedCameraId)
+      val tracker =
+        ActivePhysicalCameraTracker(
+          isLogicalMultiCamera = expectedChildIds.isNotEmpty(),
+          knownPhysicalLensIds = expectedChildIds,
+          mainExecutor = mainExecutor,
         )
-      CameraXSessionHandle(
-        appContext = appContext,
-        camera = camera,
-        imageCapture = imageCapture,
-        previewProcessor = glProcessor,
-        availableRearLenses = discoveredRearLenses,
-        activeLens = activeLens,
-        supportedResolutions = supportedResolutions,
-        resolvedCaptureResolution = resolvedResolution,
-      )
-    } catch (effectFailure: Throwable) {
-      // Graceful GPU / CameraEffect fallback so camera remains operational on unsupported devices.
-      glProcessor.notifyExternalError(effectFailure)
-      provider.unbindAll()
-      bindWithoutEffect()
+      val glProcessor =
+        if (withEffect) SheerGlPreviewProcessor(imagingProfile, onPreviewEffectError) else null
+      val previewEffect = glProcessor?.let { SheerPreviewCameraEffect(it) }
+
+      return try {
+        val captureSelector = resolveCaptureSelectorFor(selector)
+        val preview = buildPreview(tracker)
+        val imageCapture = buildImageCapture(captureSelector)
+        val groupBuilder =
+          UseCaseGroup.Builder()
+            .addUseCase(preview)
+            .addUseCase(imageCapture)
+            .setViewPort(viewPort)
+        if (previewEffect != null) {
+          groupBuilder.addEffect(previewEffect)
+        }
+        val camera = provider.bindToLifecycle(lifecycleOwner, selector, groupBuilder.build())
+        val actualCameraId = cameraIdForInfo(camera.cameraInfo)
+        val actualSupportedResolutions = querySupportedJpegSizes(camera.cameraInfo)
+        val boundMetadata =
+          resolveBoundCameraMetadata(
+            lensFacing = config.lensFacing,
+            requestedRearCameraId = config.selectedRearCameraId,
+            requestedLensWasStandaloneSelector = requestedStandaloneSelector != null,
+            actualBoundCameraId = actualCameraId,
+            discoveredRearLenses = discoveredRearLenses,
+            usedSelectorFallback = usedSelectorFallback,
+            actualSupportedResolutions = actualSupportedResolutions,
+            preferredCaptureResolutionKey = config.preferredCaptureResolutionKey,
+            targetAspectRatio = config.aspectRatio,
+          )
+        val effectiveTracker =
+          if (actualCameraId == expectedCameraId) {
+            tracker
+          } else {
+            tracker.release()
+            val actualChildIds = logicalChildIdsForCameraId(actualCameraId)
+            ActivePhysicalCameraTracker(
+              isLogicalMultiCamera = actualChildIds.isNotEmpty(),
+              knownPhysicalLensIds = actualChildIds,
+              mainExecutor = mainExecutor,
+            )
+          }
+        CameraXSessionHandle(
+          appContext = appContext,
+          camera = camera,
+          imageCapture = imageCapture,
+          previewProcessor = glProcessor,
+          physicalCameraTracker = effectiveTracker,
+          availableRearLenses = discoveredRearLenses,
+          activeLens = boundMetadata.activeLens,
+          supportedResolutions = boundMetadata.supportedResolutions,
+          resolvedCaptureResolution = boundMetadata.resolvedCaptureResolution,
+          lensFallbackNotice = boundMetadata.lensFallbackNotice,
+        )
+      } catch (t: Throwable) {
+        // Release resources without invoking onPreviewEffectError so selector failures never
+        // disable GPU preview effects.
+        tracker.release()
+        glProcessor?.release()
+        throw t
+      }
     }
+
+    val requestedSelector = requestedStandaloneSelector
+    val result =
+      executeSeparatedBind(
+        hasRequestedSelector = requestedSelector != null,
+        requestedSelectorMatchesHardware = requestedSelectorMatchesHardware,
+        usePreviewEffect = usePreviewEffect,
+        bindRequestedWithEffect = {
+          bindOnce(
+            selector = checkNotNull(requestedSelector),
+            withEffect = true,
+            usedSelectorFallback = false,
+          )
+        },
+        bindDefaultWithEffect = {
+          bindOnce(
+            selector = defaultSelector,
+            withEffect = true,
+            usedSelectorFallback = requestedSelector != null,
+          )
+        },
+        bindRequestedWithoutEffect = {
+          bindOnce(
+            selector = checkNotNull(requestedSelector),
+            withEffect = false,
+            usedSelectorFallback = false,
+          )
+        },
+        bindDefaultWithoutEffect = {
+          bindOnce(
+            selector = defaultSelector,
+            withEffect = false,
+            usedSelectorFallback = requestedSelector != null,
+          )
+        },
+        cleanupAfterFailedAttempt = { runCatching { provider.unbindAll() } },
+        onConfirmedEffectFailure = onPreviewEffectError,
+      )
+
+    if (result.usedSelectorFallback && result.session.lensFallbackNotice == null) {
+      val existing = result.session
+      if (existing is CameraXSessionHandle) {
+        return existing.withLensFallbackNotice(LENS_FALLBACK_NOTICE)
+      }
+    }
+    return result.session
   }
 
   private fun selectorForCameraId(cameraId: String): CameraSelector =
@@ -797,161 +1077,91 @@ private class CameraXProviderHandle(
       .build()
 
   private fun discoverRearLenses(): List<PhysicalLensInfo> {
-    val rearInfos =
-      provider.availableCameraInfos.filter { info ->
-        runCatching {
-          val c2 = Camera2CameraInfo.from(info)
-          c2.getCameraCharacteristic(CameraCharacteristics.LENS_FACING) ==
-            CameraCharacteristics.LENS_FACING_BACK
-        }.getOrDefault(false)
-      }
-    if (rearInfos.isEmpty()) return emptyList()
-
     val cameraManager =
       appContext.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
 
-    data class RawLens(
-      val id: String,
-      val focalMm: Float?,
-      val eqFocalMm: Float?,
-      val minFocusDiopters: Float?,
-      val hasFlash: Boolean,
-      val strategy: LensSwitchStrategy,
-    )
-
-    val rawLenses = mutableListOf<RawLens>()
-    val seenIds = mutableSetOf<String>()
-
-    // 1. Standalone CameraX rear cameras (direct CameraSelector switching)
-    for (info in rearInfos) {
-      val c2 = Camera2CameraInfo.from(info)
-      val id = c2.cameraId
-      if (!seenIds.add(id)) continue
-      val focal = c2.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()
-      val sensorSize = c2.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
-      val eq = PhysicalLensClassifier.equivalentFocalLengthMm(focal, sensorSize?.width)
-      val minFocus = c2.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE)
-      val hasFlash = c2.getCameraCharacteristic(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
-      rawLenses.add(
-        RawLens(
-          id = id,
-          focalMm = focal,
-          eqFocalMm = eq,
-          minFocusDiopters = minFocus,
-          hasFlash = hasFlash,
-          strategy = LensSwitchStrategy.CAMERA_SELECTOR,
-        ),
-      )
-    }
-
-    // 2. If only 1 standalone rear camera is exposed on API 28+, inspect logical multi-camera sub-cameras
-    if (rawLenses.size == 1 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && cameraManager != null) {
-      val logicalInfo = rearInfos.first()
-      val logicalId = Camera2CameraInfo.from(logicalInfo).cameraId
-      val logicalChars = runCatching { cameraManager.getCameraCharacteristics(logicalId) }.getOrNull()
-      val logicalHasFlash = logicalInfo.hasFlashUnit()
-      val physicalIds =
-        runCatching { logicalChars?.physicalCameraIds ?: emptySet() }.getOrDefault(emptySet())
-      if (physicalIds.size >= 2) {
-        val logicalZoomRange = logicalInfo.zoomState.value
-        val minZoom = logicalZoomRange?.minZoomRatio ?: 0.5f
-        val maxZoom = logicalZoomRange?.maxZoomRatio ?: 8.0f
-        if (minZoom > maxZoom) {
-          // Skip sub-camera expansion if camera reports an inverted zoom range.
-        } else {
-          rawLenses.clear()
-          for (physId in physicalIds) {
-            val physChars = runCatching { cameraManager.getCameraCharacteristics(physId) }.getOrNull() ?: continue
-            val focal = physChars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()
-            val sensorSize = physChars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
-            val eq = PhysicalLensClassifier.equivalentFocalLengthMm(focal, sensorSize?.width)
-            val minFocus = physChars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE)
-            val hasFlash =
-              physChars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) ?: logicalHasFlash
-            if (eq == null && focal == null) continue
-            rawLenses.add(
-              RawLens(
-                id = physId,
-                focalMm = focal,
-                eqFocalMm = eq,
-                minFocusDiopters = minFocus,
-                hasFlash = hasFlash,
-                strategy = LensSwitchStrategy.LOGICAL_ZOOM_TARGET,
-              ),
-            )
+    val standaloneSnapshots =
+      provider.availableCameraInfos.mapNotNull { info ->
+        runCatching {
+          val c2 = Camera2CameraInfo.from(info)
+          val id = c2.cameraId
+          val zoom = info.zoomState.value
+          val zoomPair =
+            if (zoom != null && zoom.minZoomRatio.isFinite() && zoom.maxZoomRatio.isFinite()) {
+              zoom.minZoomRatio to zoom.maxZoomRatio
+            } else {
+              null
+            }
+          val snapshot =
+            RearLensDiscovery.readSnapshotFromCameraManager(
+              cameraManager = cameraManager,
+              cameraId = id,
+              zoomRange = zoomPair,
+            ) ?: readSnapshotFromCamera2Info(id = id, c2 = c2, zoomRange = zoomPair)
+          snapshot?.let {
+            if (it.hasFlash) it else it.copy(hasFlash = runCatching { info.hasFlashUnit() }.getOrDefault(false))
           }
-        }
-        // Fallback back to single logical camera if sub-camera query failed
-        if (rawLenses.isEmpty()) {
-          val c2 = Camera2CameraInfo.from(logicalInfo)
-          val focal = c2.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()
-          val sensorSize = c2.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
-          val eq = PhysicalLensClassifier.equivalentFocalLengthMm(focal, sensorSize?.width)
-          rawLenses.add(
-            RawLens(
-              id = logicalId,
-              focalMm = focal,
-              eqFocalMm = eq,
-              minFocusDiopters = c2.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE),
-              hasFlash = logicalHasFlash,
-              strategy = LensSwitchStrategy.CAMERA_SELECTOR,
-            ),
-          )
-        }
+        }.getOrNull()
       }
-    }
 
-    // Determine wide baseline (prefer ~24–28mm equivalent, else median/first available).
-    val wideBaselineEq =
-      rawLenses
-        .mapNotNull { it.eqFocalMm }
-        .minByOrNull { abs(it - 26f) }
-
-    val classified =
-      rawLenses
-        .map { raw ->
-          val role =
-            PhysicalLensClassifier.classifyRearLens(
-              focalLengthMm = raw.focalMm,
-              equivalentFocalLengthMm = raw.eqFocalMm,
-              baseWideEquivalentMm = wideBaselineEq,
-              minFocusDistanceDiopters = raw.minFocusDiopters,
-              isDedicatedMacroCandidate = rawLenses.size >= 3 && raw.eqFocalMm != null && raw.eqFocalMm in 22f..40f,
-            )
-          val hint =
-            if (raw.eqFocalMm != null && wideBaselineEq != null && wideBaselineEq > 0f) {
-              (raw.eqFocalMm / wideBaselineEq).coerceIn(0.4f, 10.0f)
-            } else {
-              1.0f
-            }
-          val label =
-            if (role == PhysicalLensRole.MACRO) {
-              role.shortLabel
-            } else {
-              PhysicalLensClassifier.formatZoomHint(hint)
-            }
-          PhysicalLensInfo(
-            cameraId = raw.id,
-            role = role,
-            label = label,
-            zoomHint = (hint * 10f).roundToInt() / 10f,
-            focalLengthMm = raw.focalMm,
-            equivalentFocalLengthMm = raw.eqFocalMm,
-            hasFlash = raw.hasFlash,
-            switchStrategy = raw.strategy,
-          )
-        }
-        .sortedWith(compareBy<PhysicalLensInfo> { it.role.sortOrder }.thenBy { it.zoomHint })
-
-    // Deduplicate identical roles with nearly identical zoom hints so UI stays honest and uncluttered.
-    val result = mutableListOf<PhysicalLensInfo>()
-    for (lens in classified) {
-      if (result.none { it.role == lens.role && abs(it.zoomHint - lens.zoomHint) < 0.15f }) {
-        result.add(lens)
-      }
-    }
-    return result
+    return RearLensDiscovery.discoverFromSnapshots(
+      standaloneSnapshots = standaloneSnapshots,
+      lookupPhysicalCharacteristics = { physId ->
+        RearLensDiscovery.readSnapshotFromCameraManager(
+          cameraManager = cameraManager,
+          cameraId = physId,
+        )
+      },
+    )
   }
+
+  private fun readSnapshotFromCamera2Info(
+    id: String,
+    c2: Camera2CameraInfo,
+    zoomRange: Pair<Float, Float>?,
+  ): CameraCharacteristicsSnapshot? =
+    runCatching {
+      val map = c2.getCameraCharacteristic(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+      val hasNormalJpeg =
+        runCatching { !map?.getOutputSizes(ImageFormat.JPEG).isNullOrEmpty() }.getOrDefault(false)
+      val hasHighResJpeg =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+          runCatching { !map?.getHighResolutionOutputSizes(ImageFormat.JPEG).isNullOrEmpty() }
+            .getOrDefault(false)
+        } else {
+          false
+        }
+      val focal =
+        c2.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+          ?.firstOrNull()
+          ?.takeIf { it > 0f && it.isFinite() }
+      val sensorWidth =
+        c2.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+          ?.width
+          ?.takeIf { it > 0f && it.isFinite() }
+      val cfa =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+          runCatching {
+            c2.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
+          }.getOrNull()
+        } else {
+          null
+        }
+      CameraCharacteristicsSnapshot(
+        cameraId = id,
+        lensFacing = c2.getCameraCharacteristic(CameraCharacteristics.LENS_FACING),
+        capabilities = c2.getCameraCharacteristic(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES),
+        hasJpegOutput = hasNormalJpeg || hasHighResJpeg,
+        focalLengthMm = focal,
+        sensorPhysicalWidthMm = sensorWidth,
+        minFocusDistanceDiopters =
+          c2.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE),
+        hasFlash = c2.getCameraCharacteristic(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true,
+        colorFilterArrangement = cfa,
+        physicalCameraIds = emptySet(),
+        zoomRange = zoomRange,
+      )
+    }.getOrNull()
 
   private fun querySupportedJpegSizes(info: CameraInfo): List<SupportedResolution> =
     runCatching {
@@ -984,13 +1194,32 @@ private class CameraXSessionHandle(
   private val camera: Camera,
   private val imageCapture: ImageCapture,
   private val previewProcessor: SheerGlPreviewProcessor?,
+  private val physicalCameraTracker: ActivePhysicalCameraTracker,
   override val availableRearLenses: List<PhysicalLensInfo>,
   override val activeLens: PhysicalLensInfo?,
   override val supportedResolutions: List<SupportedResolution>,
   override val resolvedCaptureResolution: ResolvedCaptureResolution?,
+  override val lensFallbackNotice: String? = null,
 ) : CameraSessionHandle {
 
   private var zoomObserver: Observer<ZoomState>? = null
+
+  fun withLensFallbackNotice(notice: String): CameraXSessionHandle =
+    CameraXSessionHandle(
+      appContext = appContext,
+      camera = camera,
+      imageCapture = imageCapture,
+      previewProcessor = previewProcessor,
+      physicalCameraTracker = physicalCameraTracker,
+      availableRearLenses = availableRearLenses,
+      activeLens = activeLens,
+      supportedResolutions = supportedResolutions,
+      resolvedCaptureResolution = resolvedCaptureResolution,
+      lensFallbackNotice = notice,
+    )
+
+  override val activePhysicalCameraState: ActivePhysicalCameraState
+    get() = physicalCameraTracker.currentState
 
   override val minZoom: Float
     get() = camera.cameraInfo.zoomState.value?.minZoomRatio ?: 1f
@@ -1027,6 +1256,10 @@ private class CameraXSessionHandle(
     }
     zoomObserver = observer
     runCatching { camera.cameraInfo.zoomState.observeForever(observer) }
+  }
+
+  override fun observeActivePhysicalCamera(onChanged: (ActivePhysicalCameraState) -> Unit) {
+    physicalCameraTracker.setListener(onChanged)
   }
 
   override fun setFlashMode(flashMode: FlashMode) {
@@ -1073,6 +1306,7 @@ private class CameraXSessionHandle(
       runCatching { camera.cameraInfo.zoomState.removeObserver(existing) }
     }
     zoomObserver = null
+    physicalCameraTracker.release()
     previewProcessor?.release()
   }
 

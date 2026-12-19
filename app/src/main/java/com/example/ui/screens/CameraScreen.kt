@@ -301,11 +301,14 @@ fun CameraScreen(
               if (bound != null && bound.availableRearLenses.size > 1) {
                 SheerPhysicalLensStrip(
                   lenses = bound.availableRearLenses,
-                  activeLensId = uiState.activeLogicalLensId ?: bound.activeLens?.cameraId,
+                  activeLensId =
+                    if (bound.hasLogicalSubCameraSwitch) bound.activePhysicalCamera.matchedLensId
+                    else bound.activeLens?.cameraId,
                   currentZoomRatio = uiState.zoomRatio,
                   lensFacing = uiState.lensFacing,
                   enabled = !uiState.isCapturing,
                   onSelectLens = onSelectPhysicalLens,
+                  activePhysicalCamera = bound.activePhysicalCamera,
                 )
               }
               SheerMetadataOverlay(

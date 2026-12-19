@@ -595,9 +595,34 @@ data class PhysicalLensInfo(
   val equivalentFocalLengthMm: Float? = null,
   val hasFlash: Boolean = false,
   val switchStrategy: LensSwitchStrategy = LensSwitchStrategy.CAMERA_SELECTOR,
+  val parentLogicalCameraId: String? = null,
 ) {
   val isLogicalSubCamera: Boolean
     get() = switchStrategy == LensSwitchStrategy.LOGICAL_ZOOM_TARGET
+}
+
+/**
+ * Reports whether the active physical sensor behind a logical multi-camera is genuinely confirmed
+ * by Camera2 CaptureResult metadata rather than inferred from a requested zoom ratio.
+ */
+enum class PhysicalSensorConfirmation {
+  /** Platform or bound camera does not expose active physical sensor identity. */
+  UNAVAILABLE,
+
+  /** Logical multi-camera is bound on API 29+, waiting for or receiving null/unmapped IDs. */
+  UNKNOWN,
+
+  /** CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID matched a discovered rear lens. */
+  CONFIRMED,
+}
+
+data class ActivePhysicalCameraState(
+  val confirmation: PhysicalSensorConfirmation = PhysicalSensorConfirmation.UNAVAILABLE,
+  val reportedPhysicalCameraId: String? = null,
+  val matchedLensId: String? = null,
+) {
+  val isConfirmed: Boolean
+    get() = confirmation == PhysicalSensorConfirmation.CONFIRMED && matchedLensId != null
 }
 
 /**

@@ -148,6 +148,7 @@ class SheerViewModel internal constructor(
   private val zoomThrottler = ZoomRequestThrottler()
   private var lastGoodRearCameraId: String? = null
   private var lastReportedResolutionFallback: String? = null
+  private var lastReportedLensFallback: String? = null
 
   private var timerJob: Job? = null
   private var profileLoadJob: Job? = null
@@ -198,7 +199,16 @@ class SheerViewModel internal constructor(
       cameraController.bindState.collect { bind ->
         when (bind) {
           is CameraBindState.Bound -> {
-            lastGoodRearCameraId = _uiState.value.selectedRearCameraId
+            val lensFallbackNotice = bind.lensFallbackNotice
+            val shouldNotifyLensFallback =
+              lensFallbackNotice != null && lensFallbackNotice != lastReportedLensFallback
+            if (shouldNotifyLensFallback) {
+              lastReportedLensFallback = lensFallbackNotice
+            } else if (lensFallbackNotice == null) {
+              lastReportedLensFallback = null
+            }
+            lastGoodRearCameraId =
+              if (lensFallbackNotice != null) null else _uiState.value.selectedRearCameraId
             val effectiveFlash = _uiState.value.effectiveFlashState(bind.hasFlash)
             cameraController.setFlashMode(effectiveFlash.effectiveMode)
             val fallbackNotice = bind.resolvedCaptureResolution?.fallbackNotice
@@ -209,15 +219,25 @@ class SheerViewModel internal constructor(
             } else if (fallbackNotice == null) {
               lastReportedResolutionFallback = null
             }
+            val confirmedLogicalLensId =
+              if (bind.hasLogicalSubCameraSwitch) bind.activePhysicalCamera.matchedLensId else null
             _uiState.update { state ->
               val clampedZoom = state.zoomRatio.coerceIn(bind.minZoom, bind.maxZoom)
-              val nextNotice = if (shouldNotifyFallback) fallbackNotice else state.statusMessage
+              val nextNotice =
+                when {
+                  shouldNotifyLensFallback -> lensFallbackNotice
+                  shouldNotifyFallback -> fallbackNotice
+                  else -> state.statusMessage
+                }
               state.copy(
+                activeLogicalLensId = confirmedLogicalLensId,
                 flashMode = effectiveFlash.effectiveMode,
                 isFlashExpanded = if (!effectiveFlash.isControlEnabled) false else state.isFlashExpanded,
                 zoomRatio = clampedZoom,
                 statusMessage = nextNotice,
-                isStatusError = if (shouldNotifyFallback) false else state.isStatusError,
+                isStatusError =
+                  if (shouldNotifyLensFallback || shouldNotifyFallback) false
+                  else state.isStatusError,
               )
             }
           }
@@ -331,9 +351,10 @@ class SheerViewModel internal constructor(
       val targetZoom = lens.zoomHint.coerceIn(bound.minZoom, bound.maxZoom)
       zoomThrottler.reset(targetZoom)
       cameraController.applyZoom(targetZoom)
+      // Do not claim the requested sensor is active until CaptureResult confirms it.
       _uiState.update {
         it.copy(
-          activeLogicalLensId = lens.cameraId,
+          activeLogicalLensId = bound.activePhysicalCamera.matchedLensId,
           zoomRatio = targetZoom,
           isFlashExpanded = false,
         )
@@ -457,17 +478,13 @@ class SheerViewModel internal constructor(
       cameraController.applyZoom(clamped)
     }
     _uiState.update { state ->
-      val matchedLogicalLens =
+      val confirmedLogicalLens =
         if (bound != null && bound.hasLogicalSubCameraSwitch) {
-          bound.availableRearLenses
-            .filter { it.isLogicalSubCamera }
-            .minByOrNull { abs(it.zoomHint - clamped) }
-            ?.takeIf { abs(it.zoomHint - clamped) < 0.2f }
-            ?.cameraId
+          bound.activePhysicalCamera.matchedLensId
         } else {
           state.activeLogicalLensId
         }
-      state.copy(zoomRatio = clamped, activeLogicalLensId = matchedLogicalLens)
+      state.copy(zoomRatio = clamped, activeLogicalLensId = confirmedLogicalLens)
     }
   }
 

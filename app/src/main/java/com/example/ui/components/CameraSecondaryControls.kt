@@ -37,6 +37,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.camera.CameraBindState
+import com.example.model.ActivePhysicalCameraState
 import com.example.model.AspectRatioOption
 import com.example.model.CameraLensFacing
 import com.example.model.CaptureResolutionPreset
@@ -65,6 +66,7 @@ fun SheerPhysicalLensStrip(
   enabled: Boolean,
   onSelectLens: (PhysicalLensInfo) -> Unit,
   modifier: Modifier = Modifier,
+  activePhysicalCamera: ActivePhysicalCameraState = ActivePhysicalCameraState(),
 ) {
   if (lensFacing != CameraLensFacing.REAR || lenses.size < 2) return
 
@@ -82,11 +84,23 @@ fun SheerPhysicalLensStrip(
       lenses.forEach { lens ->
         val isSelected =
           when {
-            activeLensId != null -> lens.cameraId == activeLensId
-            lens.isLogicalSubCamera -> abs(currentZoomRatio - lens.zoomHint) < 0.22f
+            lens.isLogicalSubCamera && activePhysicalCamera.isConfirmed ->
+              lens.cameraId == activePhysicalCamera.matchedLensId
+            lens.isLogicalSubCamera ->
+              abs(currentZoomRatio - lens.zoomHint) < 0.2f
+            activeLensId != null ->
+              lens.cameraId == activeLensId
             else -> false
           }
-        val cd = stringResource(R.string.cd_physical_lens_button, lens.role.displayName, lens.label)
+        val cd =
+          when {
+            lens.isLogicalSubCamera && activePhysicalCamera.isConfirmed && isSelected ->
+              stringResource(R.string.cd_physical_lens_confirmed, lens.role.displayName, lens.label)
+            lens.isLogicalSubCamera ->
+              stringResource(R.string.cd_zoom_target_button, lens.label)
+            else ->
+              stringResource(R.string.cd_physical_lens_button, lens.role.displayName, lens.label)
+          }
         Surface(
           onClick = { onSelectLens(lens) },
           enabled = enabled,
