@@ -58,7 +58,7 @@ open class SheerGalleryRepository internal constructor(
   private val originalsDir: File
     get() = File(context.filesDir, "sheer_originals").apply { if (!exists()) mkdirs() }
 
-  fun createTempCaptureFile(): File =
+  open fun createTempCaptureFile(): File =
     File(context.cacheDir, "sheer_capture_${UUID.randomUUID()}.jpg")
 
   fun originalCaptureFileFor(displayName: String): File {

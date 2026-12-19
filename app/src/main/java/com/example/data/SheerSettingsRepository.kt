@@ -25,6 +25,7 @@ class SheerSettingsRepository internal constructor(
   private object Keys {
     val SHOW_GRID = booleanPreferencesKey("show_grid")
     val TACTILE_HAPTICS = booleanPreferencesKey("tactile_haptics")
+    val SHUTTER_SOUND = booleanPreferencesKey("shutter_sound")
     val SHUTTER_BLINK = booleanPreferencesKey("shutter_blink")
     val DEFAULT_ASPECT = stringPreferencesKey("default_aspect_ratio")
     val IVORY_GALLERY = booleanPreferencesKey("ivory_gallery_surface")
@@ -42,6 +43,7 @@ class SheerSettingsRepository internal constructor(
       SheerSettings(
         showGrid = prefs[Keys.SHOW_GRID] ?: true,
         tactileHaptics = prefs[Keys.TACTILE_HAPTICS] ?: true,
+        shutterSound = prefs[Keys.SHUTTER_SOUND] ?: true,
         shutterBlink = prefs[Keys.SHUTTER_BLINK] ?: true,
         defaultAspectRatio = aspectRatio,
         ivoryGallerySurface = prefs[Keys.IVORY_GALLERY] ?: true,
@@ -64,6 +66,10 @@ class SheerSettingsRepository internal constructor(
 
   suspend fun updateTactileHaptics(enabled: Boolean) {
     dataStore.edit { it[Keys.TACTILE_HAPTICS] = enabled }
+  }
+
+  suspend fun updateShutterSound(enabled: Boolean) {
+    dataStore.edit { it[Keys.SHUTTER_SOUND] = enabled }
   }
 
   suspend fun updateShutterBlink(enabled: Boolean) {

@@ -9,6 +9,8 @@ import com.example.camera.CameraBindState
 import com.example.camera.SheerCameraController
 import com.example.data.SheerGalleryRepository
 import com.example.data.SheerSettingsRepository
+import com.example.feedback.SheerHapticCue
+import com.example.feedback.SheerShutterSoundPlayer
 import com.example.imaging.SheerImagingProfiles
 import com.example.imaging.SheerLutRepository
 import com.example.model.AspectRatioOption
@@ -24,10 +26,14 @@ import com.example.model.SheerSettings
 import com.example.model.TimerOption
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
@@ -50,6 +56,7 @@ data class SheerUiState(
   val countdownRemaining: Int? = null,
   val shutterBlinkTrigger: Int = 0,
   val statusMessage: String? = null,
+  val isStatusError: Boolean = false,
   val photos: List<SheerPhoto> = emptyList(),
   val isGalleryLoading: Boolean = false,
   val favoritePhotoUris: Set<String> = emptySet(),
@@ -75,6 +82,7 @@ class SheerViewModel internal constructor(
   val cameraController: SheerCameraController,
   refreshOnInit: Boolean = true,
   private val lutRepository: SheerLutRepository = SheerImagingProfiles.initialize(application),
+  private val shutterSoundPlayer: SheerShutterSoundPlayer = SheerShutterSoundPlayer(application),
 ) : AndroidViewModel(application) {
 
   constructor(application: Application) : this(
@@ -84,6 +92,7 @@ class SheerViewModel internal constructor(
     cameraController = SheerCameraController(application),
     refreshOnInit = true,
     lutRepository = SheerImagingProfiles.initialize(application),
+    shutterSoundPlayer = SheerShutterSoundPlayer(application),
   )
 
   val settings: StateFlow<SheerSettings> =
@@ -98,11 +107,28 @@ class SheerViewModel internal constructor(
   private val _uiState = MutableStateFlow(SheerUiState())
   val uiState: StateFlow<SheerUiState> = _uiState.asStateFlow()
 
+  private val _hapticEvents =
+    MutableSharedFlow<SheerHapticCue>(
+      extraBufferCapacity = 8,
+      onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+  val hapticEvents: SharedFlow<SheerHapticCue> = _hapticEvents.asSharedFlow()
+
+  val isSystemShutterSoundMandatory: Boolean
+    get() = shutterSoundPlayer.isSystemShutterSoundMandatory
+
+  @Volatile private var latestShutterSoundEnabled: Boolean = true
+
   private var timerJob: Job? = null
   private var profileLoadJob: Job? = null
   private var viewerLoadJob: Job? = null
 
   init {
+    viewModelScope.launch {
+      settingsRepository.settingsFlow.collect { latest ->
+        latestShutterSoundEnabled = latest.shutterSound
+      }
+    }
     viewModelScope.launch {
       settingsRepository.favoritePhotoUrisFlow.collect { favorites ->
         _uiState.update { it.copy(favoritePhotoUris = favorites) }
@@ -110,6 +136,7 @@ class SheerViewModel internal constructor(
     }
     viewModelScope.launch {
       val initialSettings = settingsRepository.settingsFlow.first()
+      latestShutterSoundEnabled = initialSettings.shutterSound
       val initialPreset = settingsRepository.selectedPresetIdFlow.first()
       _uiState.update {
         it.copy(
@@ -120,6 +147,9 @@ class SheerViewModel internal constructor(
       applyPresetProfile(initialPreset)
       launch(Dispatchers.IO) {
         runCatching { lutRepository.preload(SheerImagingProfiles.ALL_LUT_ASSETS) }
+      }
+      launch(Dispatchers.IO) {
+        shutterSoundPlayer.preload()
       }
     }
     if (refreshOnInit) {
@@ -136,8 +166,12 @@ class SheerViewModel internal constructor(
   }
 
   fun selectFlashMode(mode: FlashMode) {
+    val changed = _uiState.value.flashMode != mode
     cameraController.setFlashMode(mode)
     _uiState.update { it.copy(flashMode = mode, isFlashExpanded = false) }
+    if (changed) {
+      _hapticEvents.tryEmit(SheerHapticCue.SELECTION_TICK)
+    }
   }
 
   fun toggleLensFacing() {
@@ -155,10 +189,12 @@ class SheerViewModel internal constructor(
         isFlashExpanded = false,
       )
     }
+    _hapticEvents.tryEmit(SheerHapticCue.CAMERA_SWITCH)
   }
 
   fun selectPreset(preset: CameraPreset) {
     if (_uiState.value.isCapturing) return
+    val changed = _uiState.value.selectedPresetId != preset.id
     _uiState.update {
       it.copy(
         selectedPresetId = preset.id,
@@ -167,6 +203,9 @@ class SheerViewModel internal constructor(
     }
     viewModelScope.launch { settingsRepository.updateSelectedPresetId(preset.id) }
     applyPresetProfile(preset.id)
+    if (changed) {
+      _hapticEvents.tryEmit(SheerHapticCue.SELECTION_TICK)
+    }
   }
 
   private fun applyPresetProfile(presetId: String) {
@@ -180,6 +219,7 @@ class SheerViewModel internal constructor(
             statusMessage =
               t.localizedMessage?.takeIf { msg -> msg.isNotBlank() }
                 ?: "Unable to load camera imaging profile.",
+            isStatusError = true,
           )
         }
       }
@@ -203,6 +243,7 @@ class SheerViewModel internal constructor(
                 statusMessage =
                   t.localizedMessage?.takeIf { msg -> msg.isNotBlank() }
                     ?: "Unable to load camera imaging profile.",
+                isStatusError = true,
               )
             }
           }
@@ -236,12 +277,20 @@ class SheerViewModel internal constructor(
   }
 
   fun setTimerOption(option: TimerOption) {
+    val changed = _uiState.value.timerOption != option
     _uiState.update { it.copy(timerOption = option, activeSecondaryPanel = SecondaryPanel.NONE) }
+    if (changed) {
+      _hapticEvents.tryEmit(SheerHapticCue.SELECTION_TICK)
+    }
   }
 
   fun setAspectRatio(option: AspectRatioOption) {
     if (_uiState.value.isCapturing) return
+    val changed = _uiState.value.aspectRatio != option
     _uiState.update { it.copy(aspectRatio = option, activeSecondaryPanel = SecondaryPanel.NONE) }
+    if (changed) {
+      _hapticEvents.tryEmit(SheerHapticCue.SELECTION_TICK)
+    }
   }
 
   fun cancelPendingTimer() {
@@ -288,8 +337,13 @@ class SheerViewModel internal constructor(
         isCapturing = true,
         shutterBlinkTrigger = it.shutterBlinkTrigger + 1,
         statusMessage = null,
+        isStatusError = false,
       )
     }
+    shutterSoundPlayer.playCaptureShutter(
+      presetId = currentPreset.id,
+      userSoundEnabled = latestShutterSoundEnabled,
+    )
 
     val tempCaptureFile = galleryRepository.createTempCaptureFile()
     val outputOptions = ImageCapture.OutputFileOptions.Builder(tempCaptureFile).build()
@@ -316,9 +370,11 @@ class SheerViewModel internal constructor(
               state.copy(
                 isCapturing = false,
                 statusMessage = "Frame saved",
+                isStatusError = false,
                 photos = updated,
               )
             }
+            _hapticEvents.tryEmit(SheerHapticCue.CAPTURE_SUCCESS)
           } catch (t: Throwable) {
             tempCaptureFile.delete()
             _uiState.update {
@@ -327,8 +383,10 @@ class SheerViewModel internal constructor(
                 statusMessage =
                   t.localizedMessage?.takeIf { msg -> msg.isNotBlank() }
                     ?: "Unable to process and save ${currentPreset.name} photo.",
+                isStatusError = true,
               )
             }
+            _hapticEvents.tryEmit(SheerHapticCue.CAPTURE_FAILURE)
           }
         }
       },
@@ -338,14 +396,16 @@ class SheerViewModel internal constructor(
           it.copy(
             isCapturing = false,
             statusMessage = errorMsg,
+            isStatusError = true,
           )
         }
+        _hapticEvents.tryEmit(SheerHapticCue.CAPTURE_FAILURE)
       },
     )
   }
 
   fun clearStatusMessage() {
-    _uiState.update { it.copy(statusMessage = null) }
+    _uiState.update { it.copy(statusMessage = null, isStatusError = false) }
   }
 
   fun clearGalleryNotice() {
@@ -353,6 +413,7 @@ class SheerViewModel internal constructor(
   }
 
   fun toggleFavorite(photo: SheerPhoto) {
+    _hapticEvents.tryEmit(SheerHapticCue.FAVORITE_TOGGLE)
     viewModelScope.launch {
       settingsRepository.toggleFavoritePhoto(photo.uri.toString())
     }
@@ -498,6 +559,7 @@ class SheerViewModel internal constructor(
   }
 
   fun deletePhoto(photo: SheerPhoto, onDeleted: () -> Unit = {}) {
+    _hapticEvents.tryEmit(SheerHapticCue.DESTRUCTIVE_CONFIRM)
     viewModelScope.launch {
       val removed = galleryRepository.deletePhoto(photo)
       if (removed) {
@@ -536,6 +598,7 @@ class SheerViewModel internal constructor(
       return
     }
 
+    _hapticEvents.tryEmit(SheerHapticCue.DESTRUCTIVE_CONFIRM)
     _uiState.update { it.copy(isBulkDeleting = true, galleryNotice = null) }
     viewModelScope.launch {
       val result = galleryRepository.deletePhotos(targets)
@@ -584,6 +647,11 @@ class SheerViewModel internal constructor(
     viewModelScope.launch { settingsRepository.updateTactileHaptics(enabled) }
   }
 
+  fun updateShutterSound(enabled: Boolean) {
+    latestShutterSoundEnabled = enabled
+    viewModelScope.launch { settingsRepository.updateShutterSound(enabled) }
+  }
+
   fun updateShutterBlink(enabled: Boolean) {
     viewModelScope.launch { settingsRepository.updateShutterBlink(enabled) }
   }
@@ -604,6 +672,7 @@ class SheerViewModel internal constructor(
     timerJob?.cancel()
     profileLoadJob?.cancel()
     viewerLoadJob?.cancel()
+    shutterSoundPlayer.release()
     cameraController.unbind()
   }
 }

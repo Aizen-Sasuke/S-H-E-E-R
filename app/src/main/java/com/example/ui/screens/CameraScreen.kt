@@ -52,9 +52,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -65,6 +64,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.camera.CameraBindState
 import com.example.camera.SheerCameraController
+import com.example.feedback.AndroidViewHapticBackend
+import com.example.feedback.SheerHapticCue
+import com.example.feedback.SheerHapticFeedback
 import com.example.model.AspectRatioOption
 import com.example.model.CameraPreset
 import com.example.model.FlashMode
@@ -109,7 +111,11 @@ fun CameraScreen(
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
-  val haptics = LocalHapticFeedback.current
+  val view = LocalView.current
+  val haptics =
+    remember(context, view) {
+      SheerHapticFeedback(AndroidViewHapticBackend(context) { view })
+    }
 
   val permissionLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -213,12 +219,16 @@ fun CameraScreen(
               }
             }
 
-            if (showBlinkOverlay) {
+            androidx.compose.animation.AnimatedVisibility(
+              visible = showBlinkOverlay,
+              enter = fadeIn(tween(20)),
+              exit = fadeOut(tween(90)),
+            ) {
               Box(
                 modifier =
                   Modifier
                     .fillMaxSize()
-                    .background(SheerColors.DeepGraphite.copy(alpha = 0.7f)),
+                    .background(SheerColors.DeepGraphite.copy(alpha = 0.72f)),
               )
             }
 
@@ -244,22 +254,31 @@ fun CameraScreen(
                   .padding(bottom = SheerTheme.spacing.dp12),
             )
 
-            val status = uiState.statusMessage
-            if (status != null) {
+            androidx.compose.animation.AnimatedVisibility(
+              visible = uiState.statusMessage != null,
+              enter = fadeIn(tween(120)),
+              exit = fadeOut(tween(140)),
+              modifier =
+                Modifier
+                  .align(Alignment.TopCenter)
+                  .padding(top = SheerTheme.spacing.dp12),
+            ) {
+              val status = uiState.statusMessage.orEmpty()
+              val borderColor =
+                if (uiState.isStatusError) SheerTheme.palette.error.copy(alpha = 0.75f)
+                else SheerColors.Champagne.copy(alpha = 0.6f)
               Surface(
                 shape = SheerTheme.radius.smallShape,
-                color = SheerColors.DeepGraphite.copy(alpha = 0.88f),
-                border = BorderStroke(1.dp, SheerColors.Champagne.copy(alpha = 0.6f)),
-                modifier =
-                  Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = SheerTheme.spacing.dp12)
-                    .testTag("camera_status_banner"),
+                color = SheerColors.DeepGraphite.copy(alpha = 0.9f),
+                border = BorderStroke(1.dp, borderColor),
+                modifier = Modifier.testTag("camera_status_banner"),
               ) {
                 Text(
                   text = status,
                   style = SheerTheme.typography.label,
-                  color = SheerColors.WarmIvory,
+                  color =
+                    if (uiState.isStatusError) SheerTheme.palette.error
+                    else SheerColors.WarmIvory,
                   modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                 )
               }
@@ -289,9 +308,7 @@ fun CameraScreen(
           onOpenGallery = onOpenGallery,
           onToggleLensFacing = onToggleLensFacing,
           onShutterClick = {
-            if (settings.tactileHaptics) {
-              haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-            }
+            haptics.perform(SheerHapticCue.SHUTTER_PRESS, settings.tactileHaptics)
             onShutterClick()
           },
         )

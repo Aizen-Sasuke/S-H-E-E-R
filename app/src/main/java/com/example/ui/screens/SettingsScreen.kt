@@ -17,6 +17,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.VolumeOff
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.FlashOn
 import androidx.compose.material.icons.outlined.GridOn
@@ -58,6 +60,8 @@ fun SettingsScreen(
   onUpdateIvoryGallerySurface: (Boolean) -> Unit,
   onNavigateBack: () -> Unit,
   modifier: Modifier = Modifier,
+  onUpdateShutterSound: (Boolean) -> Unit = {},
+  isSystemShutterSoundMandatory: Boolean = false,
 ) {
   var showAspectSheet by remember { mutableStateOf(false) }
 
@@ -136,6 +140,23 @@ fun SettingsScreen(
             checked = settings.tactileHaptics,
             onCheckedChange = onUpdateTactileHaptics,
             testTag = "settings_haptics_row",
+          )
+          val soundEnabled = if (isSystemShutterSoundMandatory) true else settings.shutterSound
+          val soundSubtitle =
+            stringResource(
+              if (isSystemShutterSoundMandatory) R.string.settings_shutter_sound_mandatory_subtitle
+              else R.string.settings_shutter_sound_subtitle,
+            )
+          SheerSettingsRow(
+            title = stringResource(R.string.settings_shutter_sound_title),
+            subtitle = soundSubtitle,
+            icon =
+              if (soundEnabled) Icons.AutoMirrored.Outlined.VolumeUp
+              else Icons.AutoMirrored.Outlined.VolumeOff,
+            checked = soundEnabled,
+            enabled = !isSystemShutterSoundMandatory,
+            onCheckedChange = onUpdateShutterSound,
+            testTag = "settings_shutter_sound_row",
           )
           SheerSettingsRow(
             title = stringResource(R.string.settings_shutter_flash_title),

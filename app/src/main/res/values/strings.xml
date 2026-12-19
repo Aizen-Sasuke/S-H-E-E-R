@@ -109,8 +109,11 @@
 
     <string name="settings_grid_title">Composition grid</string>
     <string name="settings_grid_subtitle">Subtle rule-of-thirds guide in the viewfinder</string>
-    <string name="settings_haptics_title">Tactile shutter haptics</string>
-    <string name="settings_haptics_subtitle">Physical vibration pulse on shutter release</string>
+    <string name="settings_haptics_title">Tactile haptics</string>
+    <string name="settings_haptics_subtitle">Subtle vibration feedback for shutter and controls</string>
+    <string name="settings_shutter_sound_title">Shutter sound</string>
+    <string name="settings_shutter_sound_subtitle">Subtle mechanical sound matched to each camera</string>
+    <string name="settings_shutter_sound_mandatory_subtitle">Required by your device or region. System shutter sound is used.</string>
     <string name="settings_aspect_title">Default aspect ratio</string>
     <string name="settings_aspect_subtitle">Applied on launch and profile switch</string>
     <string name="settings_ivory_gallery_title">Warm ivory gallery surface</string>

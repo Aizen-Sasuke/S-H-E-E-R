@@ -12,9 +12,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.feedback.AndroidViewHapticBackend
+import com.example.feedback.SheerHapticFeedback
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -56,6 +61,18 @@ fun SheerApp(sheerViewModel: SheerViewModel = viewModel()) {
   val uiState by sheerViewModel.uiState.collectAsStateWithLifecycle()
   val settings by sheerViewModel.settings.collectAsStateWithLifecycle()
   val bindState by sheerViewModel.cameraBindState.collectAsStateWithLifecycle()
+  val context = LocalContext.current
+  val view = LocalView.current
+  val hapticFeedback =
+    remember(context, view) {
+      SheerHapticFeedback(AndroidViewHapticBackend(context) { view })
+    }
+
+  LaunchedEffect(sheerViewModel, hapticFeedback, settings.tactileHaptics) {
+    sheerViewModel.hapticEvents.collect { cue ->
+      hapticFeedback.perform(cue, settings.tactileHaptics)
+    }
+  }
 
   NavHost(
     navController = navController,
@@ -187,6 +204,8 @@ fun SheerApp(sheerViewModel: SheerViewModel = viewModel()) {
         settings = settings,
         onUpdateShowGrid = sheerViewModel::updateShowGrid,
         onUpdateTactileHaptics = sheerViewModel::updateTactileHaptics,
+        onUpdateShutterSound = sheerViewModel::updateShutterSound,
+        isSystemShutterSoundMandatory = sheerViewModel.isSystemShutterSoundMandatory,
         onUpdateShutterBlink = sheerViewModel::updateShutterBlink,
         onUpdateDefaultAspectRatio = sheerViewModel::updateDefaultAspectRatio,
         onUpdateIvoryGallerySurface = sheerViewModel::updateIvoryGallerySurface,

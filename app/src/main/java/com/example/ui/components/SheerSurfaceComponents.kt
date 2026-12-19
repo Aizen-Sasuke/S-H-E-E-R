@@ -3,6 +3,7 @@ package com.example.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -112,10 +113,11 @@ fun SheerSettingsRow(
   val isToggle = checked != null && onCheckedChange != null
   val rowClickable =
     if (isToggle) {
-      Modifier.clickable(
+      Modifier.toggleable(
+        value = checked,
         enabled = enabled,
         role = Role.Switch,
-        onClick = { onCheckedChange.invoke(!checked) },
+        onValueChange = onCheckedChange,
       )
     } else if (onClick != null) {
       Modifier.clickable(
@@ -167,7 +169,7 @@ fun SheerSettingsRow(
         Spacer(modifier = Modifier.width(SheerTheme.spacing.dp12))
         Switch(
           checked = checked,
-          onCheckedChange = onCheckedChange,
+          onCheckedChange = null,
           enabled = enabled,
           colors =
             SwitchDefaults.colors(

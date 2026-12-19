@@ -137,6 +137,7 @@ data class SheerPhoto(
 data class SheerSettings(
   val showGrid: Boolean = true,
   val tactileHaptics: Boolean = true,
+  val shutterSound: Boolean = true,
   val shutterBlink: Boolean = true,
   val defaultAspectRatio: AspectRatioOption = AspectRatioOption.RATIO_4_3,
   val ivoryGallerySurface: Boolean = true,
