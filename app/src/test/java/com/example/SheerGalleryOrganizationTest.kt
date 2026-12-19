@@ -1,9 +1,12 @@
 package com.example
 
 import android.app.Application
+import android.content.ContentProvider
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
+import android.database.MatrixCursor
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
@@ -45,6 +48,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowContentResolver
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -365,4 +369,295 @@ class SheerGalleryOrganizationTest {
       dataStoreScope.cancel()
     }
   }
+
+  private fun insertMediaStoreImage(
+    context: Context,
+    displayName: String,
+    relativePath: String,
+  ): SheerPhoto {
+    val values =
+      ContentValues().apply {
+        put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+        put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+        put(MediaStore.Images.Media.RELATIVE_PATH, relativePath)
+      }
+    val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)!!
+    return samplePhoto(
+      id = ContentUris.parseId(uri),
+      dateAddedSeconds = 1_766_000_000L,
+      uri = uri,
+      displayName = displayName.substringBeforeLast('.'),
+    )
+  }
+
+  private fun mediaStoreRowExists(context: Context, uri: Uri): Boolean =
+    context.contentResolver
+      .query(uri, arrayOf(MediaStore.Images.Media._ID), null, null, null)
+      ?.use { it.moveToFirst() } == true
+
+  @Test
+  fun `mediaStore ownership requires exact Pictures SHEER path AND SHEER_ stored filename`() =
+    runBlocking<Unit>(Dispatchers.IO) {
+      withTimeout(10_000L) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repository = SheerGalleryRepository(context, SheerImageProcessor.SystemJpegImageDecoder)
+
+        // Accepted: exact path with trailing slash, without trailing slash, and lowercase casing
+        val acceptedExact = insertMediaStoreImage(context, "SHEER_JUNE_OK1.jpg", "Pictures/SHEER/")
+        val acceptedNoSlash = insertMediaStoreImage(context, "SHEER_MABEL_OK2.jpg", "Pictures/SHEER")
+        val acceptedLower = insertMediaStoreImage(context, "SHEER_FRANKIE_OK3.jpg", "pictures/sheer/")
+
+        // Create matching original backups for accepted and rejected entries
+        val acceptedBackup =
+          repository.originalCaptureFileFor(acceptedExact.displayName).apply {
+            parentFile?.mkdirs()
+            writeText("orig-ok")
+          }
+
+        // Rejected: directories containing the word SHEER that are not exact Pictures/SHEER/
+        val fakeFolder = insertMediaStoreImage(context, "SHEER_JUNE_BAD1.jpg", "Pictures/SHEER_FAKE/")
+        val containsSheer = insertMediaStoreImage(context, "SHEER_JUNE_BAD2.jpg", "Pictures/MySheer/")
+        val nestedSheer = insertMediaStoreImage(context, "SHEER_JUNE_BAD3.jpg", "Pictures/SHEER/Nested/")
+        val wrongRoot = insertMediaStoreImage(context, "SHEER_JUNE_BAD4.jpg", "DCIM/SHEER/")
+
+        // Rejected: SHEER-prefixed filename in another directory
+        val sheerNameOtherDir = insertMediaStoreImage(context, "SHEER_JUNE_BAD5.jpg", "Pictures/OtherApp/")
+
+        // Rejected: non-SHEER filename inside Pictures/SHEER/ (must be AND, not OR)
+        val nonSheerNameInSheerDir = insertMediaStoreImage(context, "IMG_UNRELATED.jpg", "Pictures/SHEER/")
+
+        // Rejected: spoofed in-memory displayName does not bypass stored metadata check
+        val spoofedPhoto = nonSheerNameInSheerDir.copy(displayName = "SHEER_SPOOFED")
+
+        val rejectedPhotos =
+          listOf(
+            fakeFolder,
+            containsSheer,
+            nestedSheer,
+            wrongRoot,
+            sheerNameOtherDir,
+            nonSheerNameInSheerDir,
+            spoofedPhoto,
+          )
+        val rejectedBackup =
+          repository.originalCaptureFileFor(spoofedPhoto.displayName).apply {
+            parentFile?.mkdirs()
+            writeText("orig-keep")
+          }
+
+        // Missing MediaStore row must be rejected even with SHEER_ displayName
+        val missingRowUri =
+          ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, 9_999_999L)
+        val missingRowPhoto =
+          samplePhoto(
+            id = 9_999_999L,
+            dateAddedSeconds = 1_766_000_000L,
+            uri = missingRowUri,
+            displayName = "SHEER_MISSING_ROW",
+          )
+        val missingRowBackup =
+          repository.originalCaptureFileFor(missingRowPhoto.displayName).apply {
+            parentFile?.mkdirs()
+            writeText("orig-missing")
+          }
+
+        // Verify collection URI itself (without item ID) is rejected
+        val collectionPhoto =
+          samplePhoto(
+            id = 1L,
+            dateAddedSeconds = 1_766_000_000L,
+            uri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            displayName = "SHEER_COLLECTION",
+          )
+
+        assertFalse(repository.isWithinSheerCollection(collectionPhoto))
+        assertFalse(repository.deletePhoto(collectionPhoto))
+
+        assertFalse(repository.isWithinSheerCollection(missingRowPhoto))
+        assertFalse(repository.deletePhoto(missingRowPhoto))
+        assertTrue("Backup must remain when row is missing", missingRowBackup.exists())
+
+        for (rejected in rejectedPhotos) {
+          assertFalse("Must reject ${rejected.uri} (${rejected.displayName})", repository.isWithinSheerCollection(rejected))
+          assertFalse("Must not delete ${rejected.uri}", repository.deletePhoto(rejected))
+          assertTrue("MediaStore row must remain for ${rejected.uri}", mediaStoreRowExists(context, rejected.uri))
+        }
+        assertTrue("Backup must remain when deletion is rejected", rejectedBackup.exists())
+
+        for (accepted in listOf(acceptedExact, acceptedNoSlash, acceptedLower)) {
+          assertTrue("Must accept ${accepted.uri}", repository.isWithinSheerCollection(accepted))
+          assertTrue("Must delete ${accepted.uri}", repository.deletePhoto(accepted))
+          assertFalse("MediaStore row must be deleted for ${accepted.uri}", mediaStoreRowExists(context, accepted.uri))
+        }
+        assertFalse("Original backup must be removed after successful deletion", acceptedBackup.exists())
+
+        // Clean up test fixtures
+        rejectedPhotos.distinctBy { it.uri }.forEach { context.contentResolver.delete(it.uri, null, null) }
+        rejectedBackup.delete()
+        missingRowBackup.delete()
+      }
+    }
+
+  @Test
+  fun `mediaStore ownership fails closed when query returns null, throws, or omits required columns`() =
+    runBlocking<Unit>(Dispatchers.IO) {
+      withTimeout(10_000L) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repository = SheerGalleryRepository(context, SheerImageProcessor.SystemJpegImageDecoder)
+        val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, 505L)
+        val photo =
+          samplePhoto(
+            id = 505L,
+            dateAddedSeconds = 1_766_000_000L,
+            uri = uri,
+            displayName = "SHEER_JUNE_SPOOFED",
+          )
+        val backup =
+          repository.originalCaptureFileFor(photo.displayName).apply {
+            parentFile?.mkdirs()
+            writeText("orig-protected")
+          }
+
+        var queryMode = "null"
+        var deleteCallCount = 0
+        val fakeProvider =
+          object : ContentProvider() {
+            override fun onCreate(): Boolean = true
+
+            override fun query(
+              uri: Uri,
+              projection: Array<out String>?,
+              selection: String?,
+              selectionArgs: Array<out String>?,
+              sortOrder: String?,
+            ): Cursor? =
+              when (queryMode) {
+                "null" -> null
+                "throw" -> throw SecurityException("Query denied")
+                "empty" -> MatrixCursor(arrayOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.Images.Media.RELATIVE_PATH))
+                "missing_relative_path" ->
+                  MatrixCursor(arrayOf(MediaStore.MediaColumns.DISPLAY_NAME)).apply {
+                    addRow(arrayOf("SHEER_JUNE_SPOOFED.jpg"))
+                  }
+                "null_relative_path" ->
+                  MatrixCursor(arrayOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.Images.Media.RELATIVE_PATH)).apply {
+                    addRow(arrayOf<Any?>("SHEER_JUNE_SPOOFED.jpg", null))
+                  }
+                "missing_display_name" ->
+                  MatrixCursor(arrayOf(MediaStore.Images.Media.RELATIVE_PATH)).apply {
+                    addRow(arrayOf("Pictures/SHEER/"))
+                  }
+                "null_display_name" ->
+                  MatrixCursor(arrayOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.Images.Media.RELATIVE_PATH)).apply {
+                    addRow(arrayOf<Any?>(null, "Pictures/SHEER/"))
+                  }
+                else -> null
+              }
+
+            override fun getType(uri: Uri): String? = null
+
+            override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+
+            override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int {
+              deleteCallCount++
+              return 1
+            }
+
+            override fun update(
+              uri: Uri,
+              values: ContentValues?,
+              selection: String?,
+              selectionArgs: Array<out String>?,
+            ): Int = 0
+          }
+        fakeProvider.attachInfo(context, null)
+        ShadowContentResolver.registerProviderInternal(MediaStore.AUTHORITY, fakeProvider)
+
+        try {
+          listOf(
+            "null",
+            "throw",
+            "empty",
+            "missing_relative_path",
+            "null_relative_path",
+            "missing_display_name",
+            "null_display_name",
+          ).forEach { mode ->
+            queryMode = mode
+            assertFalse("Must fail closed for query mode=$mode", repository.isWithinSheerCollection(photo))
+            assertFalse("Must refuse delete for query mode=$mode", repository.deletePhoto(photo))
+          }
+          assertEquals("Provider delete must never be invoked when ownership fails", 0, deleteCallCount)
+          assertTrue("Original backup must remain intact", backup.exists())
+        } finally {
+          backup.delete()
+        }
+      }
+    }
+
+  @Test
+  fun `legacy file deletion allows exact sheer_photos files and rejects external or nested files`() =
+    runBlocking<Unit>(Dispatchers.IO) {
+      withTimeout(10_000L) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repository = SheerGalleryRepository(context, SheerImageProcessor.SystemJpegImageDecoder)
+        val legacyDir = File(context.filesDir, "sheer_photos").apply { mkdirs() }
+
+        val validLegacyFile = File(legacyDir, "SHEER_JUNE_LEGACY.jpg").apply { writeText("legacy-photo") }
+        val validLegacyPhoto =
+          samplePhoto(
+            id = 801L,
+            dateAddedSeconds = 1_766_000_000L,
+            uri = Uri.fromFile(validLegacyFile),
+            displayName = "SHEER_JUNE_LEGACY",
+          )
+        val validBackup =
+          repository.originalCaptureFileFor(validLegacyPhoto.displayName).apply {
+            parentFile?.mkdirs()
+            writeText("legacy-orig")
+          }
+
+        val nestedDir = File(legacyDir, "nested").apply { mkdirs() }
+        val nestedFile = File(nestedDir, "SHEER_JUNE_NESTED.jpg").apply { writeText("nested") }
+        val nestedPhoto =
+          samplePhoto(
+            id = 802L,
+            dateAddedSeconds = 1_766_000_000L,
+            uri = Uri.fromFile(nestedFile),
+            displayName = "SHEER_JUNE_NESTED",
+          )
+
+        val externalSheerNamedFile = createSampleJpeg("SHEER_EXTERNAL_TRAP.jpg")
+        val externalPhoto =
+          samplePhoto(
+            id = 803L,
+            dateAddedSeconds = 1_766_000_000L,
+            uri = Uri.fromFile(externalSheerNamedFile),
+            displayName = "SHEER_EXTERNAL_TRAP",
+          )
+        val externalBackup =
+          repository.originalCaptureFileFor(externalPhoto.displayName).apply {
+            parentFile?.mkdirs()
+            writeText("external-orig")
+          }
+
+        assertFalse(repository.isWithinSheerCollection(nestedPhoto))
+        assertFalse(repository.deletePhoto(nestedPhoto))
+        assertTrue("Nested file outside exact legacy dir must remain", nestedFile.exists())
+
+        assertFalse(repository.isWithinSheerCollection(externalPhoto))
+        assertFalse(repository.deletePhoto(externalPhoto))
+        assertTrue("External SHEER-named file must remain", externalSheerNamedFile.exists())
+        assertTrue("Backup for rejected external file must remain", externalBackup.exists())
+
+        assertTrue(repository.isWithinSheerCollection(validLegacyPhoto))
+        assertTrue(repository.deletePhoto(validLegacyPhoto))
+        assertFalse("Valid legacy file must be deleted", validLegacyFile.exists())
+        assertFalse("Original backup must be removed after legacy deletion", validBackup.exists())
+
+        nestedFile.delete()
+        nestedDir.delete()
+        externalBackup.delete()
+      }
+    }
 }

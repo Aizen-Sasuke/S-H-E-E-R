@@ -315,9 +315,14 @@ open class SheerGalleryRepository internal constructor(
         val expectedPathPrefix =
           MediaStore.Images.Media.EXTERNAL_CONTENT_URI.path ?: "/external/images/media"
         val uriPath = photo.uri.path ?: return false
-        if (authority != MediaStore.AUTHORITY || !uriPath.startsWith(expectedPathPrefix)) {
+        if (authority != MediaStore.AUTHORITY || !uriPath.startsWith("$expectedPathPrefix/")) {
           return false
         }
+        val itemId = runCatching { ContentUris.parseId(photo.uri) }.getOrNull() ?: return false
+        if (itemId < 0L) {
+          return false
+        }
+
         val projection =
           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             arrayOf(
@@ -327,35 +332,45 @@ open class SheerGalleryRepository internal constructor(
           } else {
             arrayOf(MediaStore.MediaColumns.DISPLAY_NAME)
           }
+
         val cursor =
           runCatching {
               context.contentResolver.query(photo.uri, projection, null, null, null)
             }
-            .getOrNull()
-        if (cursor == null) {
-          return photo.displayName.startsWith("SHEER_", ignoreCase = true)
-        }
+            .getOrNull() ?: return false
+
         cursor.use { c ->
           if (!c.moveToFirst()) {
             return false
           }
           val nameIndex = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
-          val storedName = if (nameIndex >= 0) c.getString(nameIndex) else null
-          val pathIndex =
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-              c.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
-            } else {
-              -1
+          if (nameIndex < 0) {
+            return false
+          }
+          val storedName = c.getString(nameIndex) ?: return false
+          val matchesName = storedName.startsWith(SHEER_FILENAME_PREFIX, ignoreCase = true)
+          if (!matchesName) {
+            return false
+          }
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val pathIndex = c.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
+            if (pathIndex < 0) {
+              return false
             }
-          val relativePath = if (pathIndex >= 0) c.getString(pathIndex) else null
-          val matchesPath = relativePath?.contains("SHEER", ignoreCase = true) == true
-          val matchesName =
-            (storedName ?: photo.displayName).startsWith("SHEER_", ignoreCase = true)
-          matchesPath || matchesName
+            val relativePath = c.getString(pathIndex) ?: return false
+            return isExactSheerRelativePath(relativePath)
+          }
+          true
         }
       }
       else -> false
     }
+  }
+
+  private fun isExactSheerRelativePath(relativePath: String?): Boolean {
+    val normalized = relativePath?.trim()?.trimEnd('/') ?: return false
+    val expected = "${Environment.DIRECTORY_PICTURES}/$SHEER_DIRECTORY_NAME"
+    return normalized.equals(expected, ignoreCase = true)
   }
 
   private fun queryMediaStorePhotos(): List<SheerPhoto> {
@@ -509,6 +524,8 @@ open class SheerGalleryRepository internal constructor(
   }
 
   companion object {
+    private const val SHEER_DIRECTORY_NAME = "SHEER"
+    private const val SHEER_FILENAME_PREFIX = "SHEER_"
     private val LEGACY_CODE_REGEX = Regex("SHEER_(SH)(\\d{2})", RegexOption.IGNORE_CASE)
     private val CAMERA_NAME_REGEX =
       Regex("SHEER_(JUNE|MABEL|FRANKIE)(?:_|\\b)", RegexOption.IGNORE_CASE)
