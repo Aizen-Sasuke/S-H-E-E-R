@@ -26,11 +26,9 @@ object SheerBitmapEffectProcessor {
     val height = target.height
     if (width <= 0 || height <= 0) return target
 
-    // Apply low-res pixel block downsampling cleanly before per-pixel LUT/tone grading.
+    // Apply resolution-independent pixel block downsampling shared with the GL preview shader.
     if (profile.pixelScale > 1.01f && width >= 16 && height >= 16) {
-      val factor = (profile.pixelScale * (max(width, height) / 900.0f).coerceAtLeast(1.0f))
-      val lowW = (width / factor).roundToInt().coerceIn(minOf(16, width), width)
-      val lowH = (height / factor).roundToInt().coerceIn(minOf(16, height), height)
+      val (lowW, lowH) = SheerToneMath.computePixelGrid(width, height, profile.pixelScale)
       if (lowW < width || lowH < height) {
         val downscaled = Bitmap.createScaledBitmap(target, lowW, lowH, true)
         val upscaled = Bitmap.createScaledBitmap(downscaled, width, height, false)

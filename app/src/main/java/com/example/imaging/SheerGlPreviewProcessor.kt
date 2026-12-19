@@ -94,6 +94,7 @@ class SheerGlPreviewProcessor(
   private var uVignetteLoc = -1
   private var uBloomLoc = -1
   private var uPixelScaleLoc = -1
+  private var uPixelCellsLoc = -1
   private var uResolutionLoc = -1
 
   private var inputSurfaceTexture: SurfaceTexture? = null
@@ -385,6 +386,13 @@ class SheerGlPreviewProcessor(
         GLES20.glUniform1f(uVignetteLoc, profile.vignette)
         GLES20.glUniform1f(uBloomLoc, profile.bloom)
         GLES20.glUniform1f(uPixelScaleLoc, profile.pixelScale)
+        val (cellsX, cellsY) =
+          SheerToneMath.computePixelGrid(
+            width = outputSize.width.coerceAtLeast(1),
+            height = outputSize.height.coerceAtLeast(1),
+            pixelScale = profile.pixelScale,
+          )
+        GLES20.glUniform2f(uPixelCellsLoc, cellsX.toFloat(), cellsY.toFloat())
       } else {
         GLES20.glUniform1f(uEnabledLoc, 0f)
         GLES20.glUniform1f(uMonoEnabledLoc, 0f)
@@ -399,6 +407,11 @@ class SheerGlPreviewProcessor(
         GLES20.glUniform1f(uVignetteLoc, 0.0f)
         GLES20.glUniform1f(uBloomLoc, 0.0f)
         GLES20.glUniform1f(uPixelScaleLoc, 1.0f)
+        GLES20.glUniform2f(
+          uPixelCellsLoc,
+          outputSize.width.coerceAtLeast(1).toFloat(),
+          outputSize.height.coerceAtLeast(1).toFloat(),
+        )
       }
       GLES20.glUniform2f(
         uResolutionLoc,
@@ -527,6 +540,7 @@ class SheerGlPreviewProcessor(
     uVignetteLoc = GLES20.glGetUniformLocation(glProgram, "uVignette")
     uBloomLoc = GLES20.glGetUniformLocation(glProgram, "uBloom")
     uPixelScaleLoc = GLES20.glGetUniformLocation(glProgram, "uPixelScale")
+    uPixelCellsLoc = GLES20.glGetUniformLocation(glProgram, "uPixelCells")
     uResolutionLoc = GLES20.glGetUniformLocation(glProgram, "uResolution")
 
     val maxTexParams = IntArray(1)
@@ -782,6 +796,7 @@ class SheerGlPreviewProcessor(
       uniform float uVignette;
       uniform float uBloom;
       uniform float uPixelScale;
+      uniform vec2 uPixelCells;
       uniform vec2 uResolution;
       varying vec2 vTexCoord;
 
@@ -846,7 +861,7 @@ class SheerGlPreviewProcessor(
       void main() {
         vec2 sampleUv = vTexCoord;
         if (uEnabled > 0.5 && uPixelScale > 1.01) {
-          vec2 cellCount = max(vec2(64.0), uResolution / uPixelScale);
+          vec2 cellCount = max(vec2(16.0), uPixelCells);
           sampleUv = (floor(vTexCoord * cellCount) + 0.5) / cellCount;
         }
         vec4 src = texture2D(uTexture, sampleUv);

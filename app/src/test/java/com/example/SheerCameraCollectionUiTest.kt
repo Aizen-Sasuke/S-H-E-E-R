@@ -130,14 +130,22 @@ class SheerCameraCollectionUiTest {
 
     composeTestRule.waitForIdle()
 
-    // Search active camera by reference label
+    // Search flagship Nokia camera directly
     composeTestRule.onNodeWithTag("collection_search_input").performTextInput("Nokia")
     composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("collection_featured_card_pico_04").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("collection_featured_card_nokia").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("collection_flagship_badge_nokia").assertIsDisplayed()
     composeTestRule
       .onNodeWithTag("collection_use_camera_button")
       .performScrollTo()
       .assertIsDisplayed()
+
+    // Clear and search Pico 04 by its Early Mobile VGA reference label
+    composeTestRule.onNodeWithTag("collection_search_clear").performScrollTo().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("collection_search_input").performTextInput("Early Mobile VGA")
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("collection_featured_card_pico_04").assertIsDisplayed()
 
     // Clear and search planned video entry
     composeTestRule.onNodeWithTag("collection_search_clear").performScrollTo().performClick()

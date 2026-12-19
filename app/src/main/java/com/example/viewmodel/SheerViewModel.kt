@@ -16,14 +16,24 @@ import com.example.imaging.SheerLutRepository
 import com.example.model.AspectRatioOption
 import com.example.model.CameraLensFacing
 import com.example.model.CameraPreset
+import com.example.model.CompositionGridMode
+import com.example.model.EffectiveFlashState
 import com.example.model.FlashMode
+import com.example.model.FlashPolicy
+import com.example.model.GoldenSpiralOrientation
+import com.example.model.LensSwitchStrategy
 import com.example.model.PhotoComparisonVersion
 import com.example.model.PhotoViewerUiState
+import com.example.model.PhysicalLensInfo
 import com.example.model.SecondaryPanel
+import com.example.model.SheerCameraCatalog
 import com.example.model.SheerPhoto
 import com.example.model.SheerPresets
+import com.example.model.SheerResolutionResolver
 import com.example.model.SheerSettings
 import com.example.model.TimerOption
+import com.example.model.ZoomRequestThrottler
+import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
@@ -44,7 +54,10 @@ import kotlinx.coroutines.withContext
 data class SheerUiState(
   val hasCameraPermission: Boolean = false,
   val lensFacing: CameraLensFacing = CameraLensFacing.REAR,
+  val selectedRearCameraId: String? = null,
+  val activeLogicalLensId: String? = null,
   val flashMode: FlashMode = FlashMode.OFF,
+  val preferredFlashMode: FlashMode = FlashMode.OFF,
   val isFlashExpanded: Boolean = false,
   val aspectRatio: AspectRatioOption = AspectRatioOption.RATIO_4_3,
   val timerOption: TimerOption = TimerOption.OFF,
@@ -74,6 +87,15 @@ data class SheerUiState(
 
   val isSelectionMode: Boolean
     get() = selectedPhotoIds.isNotEmpty()
+
+  fun effectiveFlashState(hardwareHasFlash: Boolean): EffectiveFlashState {
+    val camera = SheerCameraCatalog.findByPresetId(selectedPresetId)
+    return FlashPolicy.resolve(
+      capability = camera.capabilities.flashCapability,
+      hardwareHasFlash = hardwareHasFlash,
+      preferredMode = preferredFlashMode,
+    )
+  }
 }
 
 class SheerViewModel internal constructor(
@@ -120,6 +142,9 @@ class SheerViewModel internal constructor(
 
   @Volatile private var latestShutterSoundEnabled: Boolean = true
   @Volatile private var hasUserSelectedPreset: Boolean = false
+  private val zoomThrottler = ZoomRequestThrottler()
+  private var lastGoodRearCameraId: String? = null
+  private var lastReportedResolutionFallback: String? = null
 
   private var timerJob: Job? = null
   private var profileLoadJob: Job? = null
@@ -163,6 +188,65 @@ class SheerViewModel internal constructor(
         shutterSoundPlayer.preload()
       }
     }
+    viewModelScope.launch {
+      cameraController.bindState.collect { bind ->
+        when (bind) {
+          is CameraBindState.Bound -> {
+            lastGoodRearCameraId = _uiState.value.selectedRearCameraId
+            val effectiveFlash = _uiState.value.effectiveFlashState(bind.hasFlash)
+            cameraController.setFlashMode(effectiveFlash.effectiveMode)
+            val fallbackNotice = bind.resolvedCaptureResolution?.fallbackNotice
+            val shouldNotifyFallback =
+              fallbackNotice != null && fallbackNotice != lastReportedResolutionFallback
+            if (shouldNotifyFallback) {
+              lastReportedResolutionFallback = fallbackNotice
+            } else if (fallbackNotice == null) {
+              lastReportedResolutionFallback = null
+            }
+            _uiState.update { state ->
+              val clampedZoom = state.zoomRatio.coerceIn(bind.minZoom, bind.maxZoom)
+              val nextNotice = if (shouldNotifyFallback) fallbackNotice else state.statusMessage
+              state.copy(
+                flashMode = effectiveFlash.effectiveMode,
+                isFlashExpanded = if (!effectiveFlash.isControlEnabled) false else state.isFlashExpanded,
+                zoomRatio = clampedZoom,
+                statusMessage = nextNotice,
+                isStatusError = if (shouldNotifyFallback) false else state.isStatusError,
+              )
+            }
+          }
+          is CameraBindState.Unavailable -> {
+            val failedRearId = _uiState.value.selectedRearCameraId
+            if (failedRearId != null && failedRearId != lastGoodRearCameraId) {
+              val fallbackId = lastGoodRearCameraId
+              _uiState.update {
+                it.copy(
+                  selectedRearCameraId = fallbackId,
+                  activeLogicalLensId = null,
+                  zoomRatio = 1.0f,
+                  statusMessage = "Selected lens unavailable. Reverted to default lens.",
+                  isStatusError = true,
+                )
+              }
+            }
+          }
+          else -> Unit
+        }
+      }
+    }
+    viewModelScope.launch {
+      cameraController.liveZoomRatio.collect { liveZoom ->
+        val bound = cameraBindState.value as? CameraBindState.Bound ?: return@collect
+        val clamped = liveZoom.coerceIn(bound.minZoom, bound.maxZoom)
+        _uiState.update { state ->
+          if (abs(state.zoomRatio - clamped) > 0.02f) {
+            state.copy(zoomRatio = clamped)
+          } else {
+            state
+          }
+        }
+      }
+    }
     if (refreshOnInit) {
       refreshGallery()
     }
@@ -173,13 +257,39 @@ class SheerViewModel internal constructor(
   }
 
   fun toggleFlashExpanded() {
+    val hardwareHasFlash = (cameraBindState.value as? CameraBindState.Bound)?.hasFlash ?: false
+    val effective = _uiState.value.effectiveFlashState(hardwareHasFlash)
+    if (!effective.isControlEnabled) {
+      _uiState.update { it.copy(isFlashExpanded = false) }
+      return
+    }
     _uiState.update { it.copy(isFlashExpanded = !it.isFlashExpanded) }
   }
 
   fun selectFlashMode(mode: FlashMode) {
-    val changed = _uiState.value.flashMode != mode
-    cameraController.setFlashMode(mode)
-    _uiState.update { it.copy(flashMode = mode, isFlashExpanded = false) }
+    val hardwareHasFlash = (cameraBindState.value as? CameraBindState.Bound)?.hasFlash ?: false
+    val state = _uiState.value
+    val camera = SheerCameraCatalog.findByPresetId(state.selectedPresetId)
+    val allowed =
+      FlashPolicy.resolve(
+        capability = camera.capabilities.flashCapability,
+        hardwareHasFlash = hardwareHasFlash,
+        preferredMode = mode,
+      )
+    if (!allowed.isControlEnabled) {
+      cameraController.setFlashMode(FlashMode.OFF)
+      _uiState.update { it.copy(flashMode = FlashMode.OFF, isFlashExpanded = false) }
+      return
+    }
+    val changed = state.flashMode != allowed.effectiveMode
+    cameraController.setFlashMode(allowed.effectiveMode)
+    _uiState.update {
+      it.copy(
+        preferredFlashMode = mode,
+        flashMode = allowed.effectiveMode,
+        isFlashExpanded = false,
+      )
+    }
     if (changed) {
       _hapticEvents.tryEmit(SheerHapticCue.SELECTION_TICK)
     }
@@ -189,12 +299,15 @@ class SheerViewModel internal constructor(
     val state = _uiState.value
     if (state.isCapturing) return
     cancelPendingTimer()
+    zoomThrottler.reset(1.0f)
     _uiState.update {
       val next =
         if (it.lensFacing == CameraLensFacing.REAR) CameraLensFacing.FRONT
         else CameraLensFacing.REAR
       it.copy(
         lensFacing = next,
+        selectedRearCameraId = null,
+        activeLogicalLensId = null,
         zoomRatio = 1.0f,
         exposureEv = 0.0f,
         isFlashExpanded = false,
@@ -203,14 +316,63 @@ class SheerViewModel internal constructor(
     _hapticEvents.tryEmit(SheerHapticCue.CAMERA_SWITCH)
   }
 
+  fun selectPhysicalLens(lens: PhysicalLensInfo) {
+    val state = _uiState.value
+    if (state.isCapturing || state.lensFacing != CameraLensFacing.REAR) return
+    val bound = cameraBindState.value as? CameraBindState.Bound ?: return
+    cancelPendingTimer()
+    if (lens.switchStrategy == LensSwitchStrategy.LOGICAL_ZOOM_TARGET) {
+      val targetZoom = lens.zoomHint.coerceIn(bound.minZoom, bound.maxZoom)
+      zoomThrottler.reset(targetZoom)
+      cameraController.applyZoom(targetZoom)
+      _uiState.update {
+        it.copy(
+          activeLogicalLensId = lens.cameraId,
+          zoomRatio = targetZoom,
+          isFlashExpanded = false,
+        )
+      }
+    } else {
+      zoomThrottler.reset(1.0f)
+      _uiState.update {
+        it.copy(
+          selectedRearCameraId = lens.cameraId,
+          activeLogicalLensId = null,
+          zoomRatio = 1.0f,
+          isFlashExpanded = false,
+        )
+      }
+    }
+    _hapticEvents.tryEmit(SheerHapticCue.CAMERA_SWITCH)
+  }
+
   fun selectPreset(preset: CameraPreset) {
     if (_uiState.value.isCapturing) return
     hasUserSelectedPreset = true
-    val changed = _uiState.value.selectedPresetId != preset.id
+    val state = _uiState.value
+    val changed = state.selectedPresetId != preset.id
+    val bound = cameraBindState.value as? CameraBindState.Bound
+    val camera = SheerCameraCatalog.findByPresetId(preset.id)
+    val effectiveFlash =
+      FlashPolicy.resolve(
+        capability = camera.capabilities.flashCapability,
+        hardwareHasFlash = bound?.hasFlash ?: false,
+        preferredMode = state.preferredFlashMode,
+      )
+    val preservedZoom =
+      if (bound != null) state.zoomRatio.coerceIn(bound.minZoom, bound.maxZoom)
+      else state.zoomRatio
+
+    // Update flash mode directly on the active ImageCapture session without rebinding CameraX.
+    cameraController.setFlashMode(effectiveFlash.effectiveMode)
+
     _uiState.update {
       it.copy(
         selectedPresetId = preset.id,
         aspectRatio = preset.recommendedAspect,
+        flashMode = effectiveFlash.effectiveMode,
+        isFlashExpanded = if (!effectiveFlash.isControlEnabled) false else it.isFlashExpanded,
+        zoomRatio = preservedZoom,
       )
     }
     viewModelScope.launch { settingsRepository.updateSelectedPresetId(preset.id) }
@@ -280,13 +442,27 @@ class SheerViewModel internal constructor(
     }
   }
 
-  fun setZoomRatio(zoom: Float) {
+  fun setZoomRatio(zoom: Float, force: Boolean = true) {
     val bound = cameraBindState.value as? CameraBindState.Bound
     val min = bound?.minZoom ?: 1.0f
     val max = bound?.maxZoom ?: 4.0f
     val clamped = zoom.coerceIn(min, max)
-    cameraController.applyZoom(clamped)
-    _uiState.update { it.copy(zoomRatio = clamped) }
+    if (zoomThrottler.shouldDispatch(clamped, force = force)) {
+      cameraController.applyZoom(clamped)
+    }
+    _uiState.update { state ->
+      val matchedLogicalLens =
+        if (bound != null && bound.hasLogicalSubCameraSwitch) {
+          bound.availableRearLenses
+            .filter { it.isLogicalSubCamera }
+            .minByOrNull { abs(it.zoomHint - clamped) }
+            ?.takeIf { abs(it.zoomHint - clamped) < 0.2f }
+            ?.cameraId
+        } else {
+          state.activeLogicalLensId
+        }
+      state.copy(zoomRatio = clamped, activeLogicalLensId = matchedLogicalLens)
+    }
   }
 
   fun setExposureEv(ev: Float) {
@@ -660,6 +836,45 @@ class SheerViewModel internal constructor(
 
   fun updateShowGrid(enabled: Boolean) {
     viewModelScope.launch { settingsRepository.updateShowGrid(enabled) }
+  }
+
+  fun updateCompositionGrid(mode: CompositionGridMode) {
+    viewModelScope.launch { settingsRepository.updateCompositionGrid(mode) }
+    _hapticEvents.tryEmit(SheerHapticCue.SELECTION_TICK)
+  }
+
+  fun cycleGoldenSpiralOrientation() {
+    val next = settings.value.goldenSpiralOrientation.next()
+    viewModelScope.launch { settingsRepository.updateGoldenSpiralOrientation(next) }
+    _hapticEvents.tryEmit(SheerHapticCue.SELECTION_TICK)
+  }
+
+  fun updateGoldenSpiralOrientation(orientation: GoldenSpiralOrientation) {
+    viewModelScope.launch { settingsRepository.updateGoldenSpiralOrientation(orientation) }
+    _hapticEvents.tryEmit(SheerHapticCue.SELECTION_TICK)
+  }
+
+  fun updatePreferredCaptureResolution(resolutionKey: String) {
+    val bound = cameraBindState.value as? CameraBindState.Bound
+    val resolved =
+      if (bound != null && bound.supportedResolutions.isNotEmpty()) {
+        SheerResolutionResolver.resolvePreference(
+          preferredKey = resolutionKey,
+          supportedSizes = bound.supportedResolutions,
+          targetAspectRatio = _uiState.value.aspectRatio,
+        )
+      } else {
+        null
+      }
+    if (resolved != null && resolved.usedFallback && resolved.fallbackNotice != null) {
+      _uiState.update {
+        it.copy(statusMessage = resolved.fallbackNotice, isStatusError = false)
+      }
+      return
+    }
+    lastReportedResolutionFallback = null
+    viewModelScope.launch { settingsRepository.updatePreferredCaptureResolution(resolutionKey) }
+    _hapticEvents.tryEmit(SheerHapticCue.SELECTION_TICK)
   }
 
   fun updateTactileHaptics(enabled: Boolean) {

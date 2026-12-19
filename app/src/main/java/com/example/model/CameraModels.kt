@@ -48,6 +48,8 @@ enum class SecondaryPanel {
   EXPOSURE,
   TIMER,
   RATIO,
+  GRID,
+  RES,
 }
 
 data class CameraPreset(
@@ -64,6 +66,17 @@ data class CameraPreset(
 object SheerPresets {
   val all: List<CameraPreset> =
     listOf(
+      CameraPreset(
+        id = "nokia",
+        code = "NOKIA",
+        name = "Nokia",
+        subtitle = "Classic mobile CCD",
+        filmNote =
+          "Inspired by mid-2000s flagship cameraphones: crisp daylight clarity, cool-slate skies, natural skin tones, gentle highlight roll-off, and fine sensor grain without pixelation.",
+        recommendedAspect = AspectRatioOption.RATIO_4_3,
+        grainLabel = "Fine",
+        toneLabel = "Flagship",
+      ),
       CameraPreset(
         id = "june",
         code = "JUNE",
@@ -204,7 +217,7 @@ object SheerPresets {
       in validIds -> id!!
       "sh_01" -> "june"
       "sh_03" -> "frankie"
-      else -> all.first().id
+      else -> "june"
     }
 
   fun findById(id: String): CameraPreset {
@@ -226,6 +239,10 @@ data class SheerPhoto(
 
 data class SheerSettings(
   val showGrid: Boolean = true,
+  val compositionGrid: CompositionGridMode =
+    if (showGrid) CompositionGridMode.RULE_OF_THIRDS else CompositionGridMode.OFF,
+  val goldenSpiralOrientation: GoldenSpiralOrientation = GoldenSpiralOrientation.BOTTOM_RIGHT,
+  val preferredCaptureResolution: String = SheerResolutionResolver.PREF_AUTO,
   val tactileHaptics: Boolean = true,
   val shutterSound: Boolean = true,
   val shutterBlink: Boolean = true,

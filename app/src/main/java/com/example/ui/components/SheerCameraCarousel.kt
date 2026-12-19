@@ -291,6 +291,25 @@ private fun SheerCameraCarouselItem(
             )
           }
         }
+
+        if (camera.isFlagship) {
+          Box(
+            modifier =
+              Modifier
+                .align(Alignment.TopEnd)
+                .padding(3.dp)
+                .clip(RoundedCornerShape(3.dp))
+                .background(SheerColors.Champagne.copy(alpha = 0.92f))
+                .padding(horizontal = 3.dp, vertical = 1.dp)
+                .testTag("carousel_flagship_tag_${preset.id}"),
+          ) {
+            Text(
+              text = "TOP",
+              style = SheerTheme.typography.metadata,
+              color = SheerColors.DeepGraphite,
+            )
+          }
+        }
       }
 
       Spacer(modifier = Modifier.height(4.dp))

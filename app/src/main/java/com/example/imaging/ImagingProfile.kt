@@ -100,6 +100,7 @@ data class ImagingProfileSpec(
 
 object SheerImagingProfiles {
 
+  const val ID_NOKIA = "nokia"
   const val ID_JUNE = "june"
   const val ID_MABEL = "mabel"
   const val ID_FRANKIE = "frankie"
@@ -113,6 +114,7 @@ object SheerImagingProfiles {
   const val ID_SQUARE_600 = "square_600"
   const val ID_TOY_120 = "toy_120"
 
+  const val LUT_ASSET_NOKIA = "luts/nokia.cube"
   const val LUT_ASSET_JUNE = "luts/june.cube"
   const val LUT_ASSET_MABEL = "luts/mabel.cube"
   const val LUT_ASSET_FRANKIE = "luts/frankie.cube"
@@ -127,6 +129,7 @@ object SheerImagingProfiles {
 
   val ALL_LUT_ASSETS: List<String> =
     listOf(
+      LUT_ASSET_NOKIA,
       LUT_ASSET_JUNE,
       LUT_ASSET_MABEL,
       LUT_ASSET_FRANKIE,
@@ -177,6 +180,29 @@ object SheerImagingProfiles {
       shadowLift = 0.025f,
       highlightRollOff = 0.85f,
       sensorNoiseAmount = 0.022f,
+    )
+
+  /**
+   * Nokia — Mid-2000s flagship mobile-camera personality inspired by early European cameraphones:
+   * crisp cool-slate sky blues, restrained natural saturation, warm skin protection, faint navy
+   * shadow toe, gentle highlight bloom, and honest native resolution (no pixelation).
+   */
+  fun nokiaProfile(lut: CubeLut): ImagingProfileSpec =
+    ImagingProfileSpec(
+      id = ID_NOKIA,
+      displayName = "Nokia",
+      isProcessingEnabled = true,
+      contrast = 1.09f,
+      saturation = 0.96f,
+      temperature = -0.01f,
+      tint = 0.00f,
+      shadowLift = 0.014f,
+      highlightRollOff = 0.42f,
+      sensorNoiseAmount = 0.018f,
+      vignette = 0.12f,
+      bloom = 0.04f,
+      pixelScale = 1.0f,
+      lut = LutGradeSpec(lut = lut, intensity = 1.0f),
     )
 
   fun juneProfile(lut: CubeLut): ImagingProfileSpec =
@@ -361,6 +387,7 @@ object SheerImagingProfiles {
 
   fun lutAssetPathForPresetId(presetId: String): String? =
     when (presetId) {
+      ID_NOKIA -> LUT_ASSET_NOKIA
       ID_JUNE -> LUT_ASSET_JUNE
       ID_MABEL -> LUT_ASSET_MABEL
       ID_FRANKIE -> LUT_ASSET_FRANKIE
@@ -398,6 +425,7 @@ object SheerImagingProfiles {
     lutRepository: SheerLutRepository? = defaultRepository,
   ): ImagingProfileSpec =
     when (presetId) {
+      ID_NOKIA -> nokiaProfile(requireLut("Nokia", LUT_ASSET_NOKIA, lutRepository))
       ID_JUNE -> juneProfile(requireLut("June", LUT_ASSET_JUNE, lutRepository))
       ID_MABEL -> mabelProfile(requireLut("Mabel", LUT_ASSET_MABEL, lutRepository))
       ID_FRANKIE -> frankieProfile(requireLut("Frankie", LUT_ASSET_FRANKIE, lutRepository))

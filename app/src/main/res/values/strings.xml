@@ -142,4 +142,24 @@
     <string name="settings_shutter_flash_title">Shutter blink feedback</string>
     <string name="settings_shutter_flash_subtitle">Brief exposure blink on capture</string>
     <string name="settings_about_version">Version 1.0 • Native CameraX</string>
+
+    <!-- Phase 6B: Flagship Nokia, Flash Policy, Resolutions, Grids & Lenses -->
+    <string name="collection_flagship_badge">FLAGSHIP</string>
+    <string name="collection_inspired_note">Inspired profile — no official brand affiliation</string>
+    <string name="cd_flash_unavailable">Flash unavailable: %1$s</string>
+    <string name="flash_unavailable_fixed_off">Available light camera — flash disabled</string>
+    <string name="flash_unavailable_no_hardware">No flash unit on this lens</string>
+    <string name="flash_snapshot_note">Direct flash (Off / On)</string>
+    <string name="control_grid">GRID</string>
+    <string name="control_res">RES</string>
+    <string name="control_grid_rotate">Rotate spiral</string>
+    <string name="settings_grid_selector_subtitle">Choose a viewfinder overlay guide</string>
+    <string name="settings_grid_spiral_orientation">Golden spiral orientation</string>
+    <string name="settings_resolution_title">Capture resolution</string>
+    <string name="settings_resolution_subtitle">Uses only sizes genuinely reported by the active lens</string>
+    <string name="settings_resolution_unavailable_hint">Unavailable presets are never upscaled or mislabeled.</string>
+    <string name="resolution_active_lens_label">Active lens sizes</string>
+    <string name="resolution_no_sizes_yet">Open the camera once to inspect hardware JPEG sizes for this lens.</string>
+    <string name="cd_physical_lens_button">Switch to %1$s lens (%2$s)</string>
+    <string name="lens_logical_switch_hint">Logical multi-camera zoom target</string>
 </resources>

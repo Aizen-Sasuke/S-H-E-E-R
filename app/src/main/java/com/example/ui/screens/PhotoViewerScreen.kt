@@ -57,6 +57,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -74,7 +75,6 @@ import com.example.model.SheerPhotoMetadataFormatter
 import com.example.ui.components.SheerConfirmationDialog
 import com.example.ui.theme.SheerColors
 import com.example.ui.theme.SheerTheme
-import java.util.Locale
 import kotlinx.coroutines.CancellationException
 
 @Composable
@@ -125,6 +125,7 @@ fun PhotoViewerScreen(
   var offset by remember(photo?.id) { mutableStateOf(Offset.Zero) }
 
   val displayedNotice = errorMessage ?: comparisonErrorMessage
+  val shareChooserTitle = stringResource(R.string.cd_share_photo)
   val onDismissDisplayedNotice = {
     if (errorMessage != null) onDismissError()
     else onDismissComparisonError()
@@ -201,7 +202,7 @@ fun PhotoViewerScreen(
                       addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
                   context.startActivity(
-                    Intent.createChooser(shareIntent, context.getString(R.string.cd_share_photo)),
+                    Intent.createChooser(shareIntent, shareChooserTitle),
                   )
                 },
                 modifier = Modifier.testTag("viewer_share_button"),
@@ -538,7 +539,7 @@ private fun PhotoMetadataFooter(
   onToggleExpanded: () -> Unit,
 ) {
   val unavailableText = stringResource(R.string.viewer_meta_unavailable)
-  val locale = Locale.getDefault()
+  val locale = LocalLocale.current.platformLocale
 
   val resolvedDateSeconds =
     captureInfo?.dateTakenSeconds ?: photo.dateAddedSeconds.takeIf { it > 0L }
@@ -550,6 +551,10 @@ private fun PhotoMetadataFooter(
   val width = captureInfo?.width ?: photo.width
   val height = captureInfo?.height ?: photo.height
   val dimensionsText = if (width > 0 && height > 0) "$width × $height px" else null
+  val megapixelsText =
+    remember(width, height) {
+      com.example.model.SheerResolutionResolver.formatMegapixelsDetailed(width, height)
+    }
 
   val aspectRatioText =
     captureInfo?.aspectRatioLabel
@@ -568,8 +573,8 @@ private fun PhotoMetadataFooter(
       }
 
   val summaryParts =
-    remember(dimensionsText, sizeText, profileName) {
-      listOfNotNull(dimensionsText, sizeText, profileName)
+    remember(dimensionsText, megapixelsText, sizeText, profileName) {
+      listOfNotNull(dimensionsText, megapixelsText, sizeText, profileName)
     }
 
   Surface(

@@ -530,6 +530,21 @@ private fun FeaturedCameraHeroCard(
             style = SheerTheme.typography.metadata,
             color = SheerColors.Champagne,
           )
+          if (camera.isFlagship) {
+            Surface(
+              shape = SheerTheme.radius.smallShape,
+              color = SheerColors.Champagne.copy(alpha = 0.16f),
+              border = BorderStroke(0.5.dp, SheerColors.Champagne.copy(alpha = 0.65f)),
+              modifier = Modifier.testTag("collection_flagship_badge_${camera.id}"),
+            ) {
+              Text(
+                text = stringResource(R.string.collection_flagship_badge),
+                style = SheerTheme.typography.metadata,
+                color = SheerColors.Champagne,
+                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+              )
+            }
+          }
           Surface(
             shape = SheerTheme.radius.smallShape,
             color =
@@ -825,6 +840,13 @@ private fun CameraShelfCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
+          if (camera.isFlagship) {
+            Text(
+              text = "• ${stringResource(R.string.collection_flagship_badge)}",
+              style = SheerTheme.typography.metadata,
+              color = SheerColors.Champagne,
+            )
+          }
           Text(
             text =
               if (isActiveInCamera) "• ${stringResource(R.string.collection_active_badge)}"

@@ -13,6 +13,36 @@ object SheerToneMath {
   private const val SHADOW_TOE_THRESHOLD = 0.20f
   private const val SHADOW_TOE_STRENGTH = 1.50f
   private const val HIGHLIGHT_SHOULDER_THRESHOLD = 0.65f
+  const val REFERENCE_PIXEL_LONG_EDGE = 900.0f
+  private const val MIN_PIXEL_CELLS = 16
+
+  /**
+   * Computes a resolution-independent pixelation grid (cellsX, cellsY) so preview and
+   * full-resolution captures produce perceptually identical block density across 720p, 1080p,
+   * 12MP, and 50MP sensors.
+   */
+  fun computePixelGrid(
+    width: Int,
+    height: Int,
+    pixelScale: Float,
+  ): Pair<Int, Int> {
+    if (width <= 1 || height <= 1 || !pixelScale.isFinite() || pixelScale <= 1.01f) {
+      return width.coerceAtLeast(1) to height.coerceAtLeast(1)
+    }
+    val longEdge = maxOf(width, height).toFloat()
+    val targetLongCells =
+      if (longEdge >= REFERENCE_PIXEL_LONG_EDGE) {
+        (REFERENCE_PIXEL_LONG_EDGE / pixelScale).coerceAtLeast(MIN_PIXEL_CELLS.toFloat())
+      } else {
+        (longEdge / pixelScale).coerceAtLeast(minOf(MIN_PIXEL_CELLS.toFloat(), longEdge))
+      }
+    val scale = (longEdge / targetLongCells).coerceAtLeast(1.0f)
+    val minCellsX = minOf(MIN_PIXEL_CELLS, width)
+    val minCellsY = minOf(MIN_PIXEL_CELLS, height)
+    val cellsX = kotlin.math.round(width / scale).toInt().coerceIn(minCellsX, width)
+    val cellsY = kotlin.math.round(height / scale).toInt().coerceIn(minCellsY, height)
+    return cellsX to cellsY
+  }
 
   fun applyToneCurve(
     luminance: Float,

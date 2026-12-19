@@ -9,7 +9,10 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.AspectRatioOption
+import com.example.model.CompositionGridMode
+import com.example.model.GoldenSpiralOrientation
 import com.example.model.SheerPresets
+import com.example.model.SheerResolutionResolver
 import com.example.model.SheerSettings
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -24,6 +27,9 @@ class SheerSettingsRepository internal constructor(
 
   private object Keys {
     val SHOW_GRID = booleanPreferencesKey("show_grid")
+    val COMPOSITION_GRID = stringPreferencesKey("composition_grid")
+    val GOLDEN_SPIRAL_ORIENTATION = stringPreferencesKey("golden_spiral_orientation")
+    val PREFERRED_CAPTURE_RESOLUTION = stringPreferencesKey("preferred_capture_resolution")
     val TACTILE_HAPTICS = booleanPreferencesKey("tactile_haptics")
     val SHUTTER_SOUND = booleanPreferencesKey("shutter_sound")
     val SHUTTER_BLINK = booleanPreferencesKey("shutter_blink")
@@ -40,9 +46,23 @@ class SheerSettingsRepository internal constructor(
       val aspectRatio =
         AspectRatioOption.entries.firstOrNull { it.name == ratioName }
           ?: AspectRatioOption.RATIO_4_3
+      val legacyShowGrid = prefs[Keys.SHOW_GRID]
+      val compositionGrid =
+        CompositionGridMode.fromKey(
+          raw = prefs[Keys.COMPOSITION_GRID],
+          legacyShowGrid = legacyShowGrid,
+        )
+      val spiralOrientation =
+        GoldenSpiralOrientation.fromKey(prefs[Keys.GOLDEN_SPIRAL_ORIENTATION])
+      val preferredResolution =
+        prefs[Keys.PREFERRED_CAPTURE_RESOLUTION]?.takeIf { it.isNotBlank() }
+          ?: SheerResolutionResolver.PREF_AUTO
 
       SheerSettings(
-        showGrid = prefs[Keys.SHOW_GRID] ?: true,
+        showGrid = compositionGrid.isVisible,
+        compositionGrid = compositionGrid,
+        goldenSpiralOrientation = spiralOrientation,
+        preferredCaptureResolution = preferredResolution,
         tactileHaptics = prefs[Keys.TACTILE_HAPTICS] ?: true,
         shutterSound = prefs[Keys.SHUTTER_SOUND] ?: true,
         shutterBlink = prefs[Keys.SHUTTER_BLINK] ?: true,
@@ -68,7 +88,27 @@ class SheerSettingsRepository internal constructor(
     }
 
   suspend fun updateShowGrid(enabled: Boolean) {
-    dataStore.edit { it[Keys.SHOW_GRID] = enabled }
+    dataStore.edit {
+      it[Keys.SHOW_GRID] = enabled
+      it[Keys.COMPOSITION_GRID] =
+        (if (enabled) CompositionGridMode.RULE_OF_THIRDS else CompositionGridMode.OFF).key
+    }
+  }
+
+  suspend fun updateCompositionGrid(mode: CompositionGridMode) {
+    dataStore.edit {
+      it[Keys.COMPOSITION_GRID] = mode.key
+      it[Keys.SHOW_GRID] = mode.isVisible
+    }
+  }
+
+  suspend fun updateGoldenSpiralOrientation(orientation: GoldenSpiralOrientation) {
+    dataStore.edit { it[Keys.GOLDEN_SPIRAL_ORIENTATION] = orientation.key }
+  }
+
+  suspend fun updatePreferredCaptureResolution(resolutionKey: String) {
+    val sanitized = resolutionKey.trim().ifEmpty { SheerResolutionResolver.PREF_AUTO }
+    dataStore.edit { it[Keys.PREFERRED_CAPTURE_RESOLUTION] = sanitized }
   }
 
   suspend fun updateTactileHaptics(enabled: Boolean) {

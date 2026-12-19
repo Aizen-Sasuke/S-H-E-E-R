@@ -244,6 +244,9 @@ class SheerUiRobolectricTest {
 
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("settings_grid_row").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("sheer_bottom_sheet").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("sheet_grid_off").performClick()
     assertFalse(gridValue)
 
     composeTestRule.onNodeWithTag("settings_aspect_row").performClick()

@@ -48,7 +48,10 @@ object SheerPhotoMetadataFormatter {
     )
 
   private val PROFILE_DESCRIPTION_TOKEN_REGEX =
-    Regex("\\b(SH-?0[1-3]|SH0[1-3]|JUNE|MABEL|FRANKIE|MONO\\s*400)\\b", RegexOption.IGNORE_CASE)
+    Regex(
+      "\\b(SH-?0[1-3]|SH0[1-3]|NOKIA|JUNE|MABEL|FRANKIE|MONO\\s*400|PICO-?04|PKT-?C|POCKET\\s*C|STR-?28|STREET\\s*28|QCK-?400|QUICK\\s*400|AMB-?30|AMBER\\s*30|MDY-?X|MOODY\\s*X|SQ-?600|SQUARE\\s*600|TOY-?120)\\b",
+      RegexOption.IGNORE_CASE,
+    )
 
   fun resolveProfileDisplayName(
     profileCode: String?,
@@ -72,10 +75,19 @@ object SheerPhotoMetadataFormatter {
     val cleaned = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     val key = cleaned.lowercase(Locale.US).replace("-", "").replace("_", "").replace(" ", "")
     return when (key) {
+      "nokia" -> SheerPresets.findById("nokia").name
       "june", "sh01" -> SheerPresets.findById("june").name
       "mabel" -> SheerPresets.findById("mabel").name
       "frankie", "sh03" -> SheerPresets.findById("frankie").name
       "sh02", "mono400" -> SheerPresets.findById("sh_02").name
+      "pico04" -> SheerPresets.findById("pico_04").name
+      "pktc", "pocketc" -> SheerPresets.findById("pocket_c").name
+      "str28", "street28" -> SheerPresets.findById("street_28").name
+      "qck400", "quick400" -> SheerPresets.findById("quick_400").name
+      "amb30", "amber30" -> SheerPresets.findById("amber_30").name
+      "mdyx", "moodyx" -> SheerPresets.findById("moody_x").name
+      "sq600", "square600" -> SheerPresets.findById("square_600").name
+      "toy120" -> SheerPresets.findById("toy_120").name
       else -> cleaned
     }
   }

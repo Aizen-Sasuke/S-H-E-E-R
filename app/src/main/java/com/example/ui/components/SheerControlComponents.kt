@@ -264,6 +264,8 @@ fun SheerFlashSelector(
   expanded: Boolean = false,
   onToggleExpand: () -> Unit = {},
   enabled: Boolean = true,
+  allowedModes: List<FlashMode> = FlashMode.entries,
+  unavailableReason: String? = null,
 ) {
   val flashIcon =
     when (currentMode) {
@@ -271,7 +273,12 @@ fun SheerFlashSelector(
       FlashMode.AUTO -> Icons.Outlined.FlashAuto
       FlashMode.ON -> Icons.Outlined.FlashOn
     }
-  val cdFlash = stringResource(R.string.cd_flash_mode, currentMode.label)
+  val cdFlash =
+    if (!enabled && unavailableReason != null) {
+      stringResource(R.string.cd_flash_unavailable, unavailableReason)
+    } else {
+      stringResource(R.string.cd_flash_mode, currentMode.label)
+    }
 
   if (!expanded) {
     SheerControlButton(
@@ -279,7 +286,7 @@ fun SheerFlashSelector(
       contentDescription = cdFlash,
       icon = flashIcon,
       label = currentMode.label,
-      selected = currentMode != FlashMode.OFF,
+      selected = enabled && currentMode != FlashMode.OFF,
       enabled = enabled,
       testTag = "flash_selector_button",
       modifier = modifier,
@@ -296,7 +303,7 @@ fun SheerFlashSelector(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
       ) {
-        FlashMode.entries.forEach { mode ->
+        allowedModes.forEach { mode ->
           val isSelected = mode == currentMode
           val icon =
             when (mode) {

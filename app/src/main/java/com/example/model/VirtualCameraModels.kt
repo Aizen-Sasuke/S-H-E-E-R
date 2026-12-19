@@ -97,6 +97,7 @@ data class VirtualCamera(
   val imagingProfileId: String,
   val capabilities: CameraCapabilities,
   val availability: CameraAvailability = CameraAvailability.AVAILABLE,
+  val isFlagship: Boolean = false,
   val accessorySlots: List<String> = emptyList(),
   val futureCustomSettingsKeys: List<String> = emptyList(),
 ) {
@@ -128,12 +129,37 @@ object SheerCameraCatalog {
   val sampleOriginalRes: Int = R.drawable.img_sample_original
 
   /**
-   * 12 active, shootable virtual cameras — 4 original profiles (preserved IDs) + 8 new expansion
-   * profiles, each with its own unique imaging behavior and processed sample frame.
+   * 13 active, shootable virtual cameras — flagship Nokia (inspired) + 4 original profiles
+   * (preserved IDs) + 8 expansion profiles, each with its own unique imaging behavior and
+   * processed sample frame.
    */
   val cameras: List<VirtualCamera> =
     listOf(
-      // --- Digital & CCD (6 active) ---
+      // --- Digital & CCD (7 active) ---
+      VirtualCamera(
+        id = SheerImagingProfiles.ID_NOKIA,
+        presetId = SheerImagingProfiles.ID_NOKIA,
+        displayName = "Nokia",
+        code = "NOKIA",
+        referenceLabel = "Nokia",
+        category = CameraCategory.DIGITAL_CCD,
+        shortSubtitle = "Flagship mobile CCD",
+        personalityNote =
+          "Inspired by mid-2000s flagship cameraphones: crisp daylight optics, cool-slate skies, protected skin tones, soft highlight roll-off, and fine sensor grain without pixelation.",
+        cameraBodyRes = R.drawable.img_cam_nokia,
+        samplePhotoRes = R.drawable.img_sample_nokia,
+        imagingProfileId = SheerImagingProfiles.ID_NOKIA,
+        capabilities =
+          CameraCapabilities(
+            supportedAspectRatios = listOf(AspectRatioOption.RATIO_4_3, AspectRatioOption.RATIO_1_1, AspectRatioOption.RATIO_16_9),
+            flashCapability = CameraFlashCapability.OFF_AUTO_ON,
+            sensorSummary = "33³ LUT · Classic CCD",
+            limitationNote = "Inspired tonal profile — no official manufacturer affiliation. Crisp non-pixelated optics.",
+          ),
+        isFlagship = true,
+        accessorySlots = listOf("date_stamp", "soft_vignette"),
+        futureCustomSettingsKeys = listOf("grain_strength", "cool_bias"),
+      ),
       VirtualCamera(
         id = SheerImagingProfiles.ID_JUNE,
         presetId = SheerImagingProfiles.ID_JUNE,
@@ -208,7 +234,7 @@ object SheerCameraCatalog {
         presetId = SheerImagingProfiles.ID_PICO_04,
         displayName = "Pico 04",
         code = "PICO-04",
-        referenceLabel = "Nokia",
+        referenceLabel = "Early Mobile VGA",
         category = CameraCategory.DIGITAL_CCD,
         shortSubtitle = "Lo-res mobile CCD",
         personalityNote =
@@ -417,7 +443,7 @@ object SheerCameraCatalog {
     )
 
   /**
-   * 27 honest, non-selectable planned catalog entries so every single item in the 39-camera
+   * 27 honest, non-selectable planned catalog entries so every single item in the 40-camera
    * reference lineup is explicitly tracked without pretending unimplemented modes work.
    */
   val plannedEntries: List<PlannedCameraEntry> =

@@ -48,8 +48,8 @@ class SheerCameraCarouselUiTest {
   @get:Rule val composeTestRule = createComposeRule()
 
   @Test
-  fun `carousel displays all twelve real profiles and updates selected state on tap`() {
-    var selectedId by mutableStateOf("june")
+  fun `carousel displays all thirteen real profiles including flagship Nokia and updates selected state on tap`() {
+    var selectedId by mutableStateOf("nokia")
 
     composeTestRule.setContent {
       SheerTheme {
@@ -63,6 +63,7 @@ class SheerCameraCarouselUiTest {
 
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("preset_selector").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("carousel_flagship_tag_nokia", useUnmergedTree = true).assertIsDisplayed()
 
     SheerPresets.all.forEach { preset ->
       composeTestRule

@@ -19,7 +19,7 @@ enum class ShutterSoundProfile {
   companion object {
     fun forPresetId(presetId: String): ShutterSoundProfile =
       when (SheerPresets.normalizePresetId(presetId)) {
-        "mabel", "pocket_c", "quick_400", "square_600" -> MABEL
+        "nokia", "mabel", "pocket_c", "quick_400", "square_600" -> MABEL
         "frankie", "amber_30", "moody_x" -> FRANKIE
         "sh_02", "street_28", "toy_120" -> MONO
         else -> JUNE

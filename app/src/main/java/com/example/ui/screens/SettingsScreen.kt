@@ -19,9 +19,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import androidx.compose.material.icons.automirrored.outlined.RotateRight
 import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.FlashOn
 import androidx.compose.material.icons.outlined.GridOn
+import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Vibration
 import androidx.compose.material3.Icon
@@ -42,7 +44,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.AspectRatioOption
+import com.example.model.CaptureResolutionPreset
+import com.example.model.CompositionGridMode
+import com.example.model.GoldenSpiralOrientation
+import com.example.model.SheerResolutionResolver
 import com.example.model.SheerSettings
+import com.example.model.SupportedResolution
 import com.example.ui.components.SheerBottomSheet
 import com.example.ui.components.SheerMonogramIcon
 import com.example.ui.components.SheerSettingsRow
@@ -62,8 +69,36 @@ fun SettingsScreen(
   modifier: Modifier = Modifier,
   onUpdateShutterSound: (Boolean) -> Unit = {},
   isSystemShutterSoundMandatory: Boolean = false,
+  onUpdateCompositionGrid: (CompositionGridMode) -> Unit = { mode -> onUpdateShowGrid(mode.isVisible) },
+  onUpdateGoldenSpiralOrientation: (GoldenSpiralOrientation) -> Unit = {},
+  onUpdatePreferredCaptureResolution: (String) -> Unit = {},
+  supportedResolutions: List<SupportedResolution> = emptyList(),
+  activeAspectRatio: AspectRatioOption = settings.defaultAspectRatio,
 ) {
   var showAspectSheet by remember { mutableStateOf(false) }
+  var showGridSheet by remember { mutableStateOf(false) }
+  var showSpiralSheet by remember { mutableStateOf(false) }
+  var showResolutionSheet by remember { mutableStateOf(false) }
+
+  val evaluatedPresets =
+    remember(supportedResolutions, activeAspectRatio) {
+      SheerResolutionResolver.evaluatePresets(supportedResolutions, activeAspectRatio)
+    }
+  val currentResolutionLabel =
+    remember(settings.preferredCaptureResolution, supportedResolutions, activeAspectRatio) {
+      val resolved =
+        SheerResolutionResolver.resolvePreference(
+          preferredKey = settings.preferredCaptureResolution,
+          supportedSizes = supportedResolutions,
+          targetAspectRatio = activeAspectRatio,
+        )
+      when {
+        resolved.selected != null -> resolved.selected.displayLabel()
+        else ->
+          CaptureResolutionPreset.fromKey(settings.preferredCaptureResolution)?.label
+            ?: CaptureResolutionPreset.AUTO.shortLabel
+      }
+    }
 
   SheerTheme(ivorySurface = false) {
     Scaffold(
@@ -114,20 +149,38 @@ fun SettingsScreen(
           SettingsSectionLabel(stringResource(R.string.settings_section_viewfinder))
           SheerSettingsRow(
             title = stringResource(R.string.settings_grid_title),
-            subtitle = stringResource(R.string.settings_grid_subtitle),
+            subtitle = stringResource(R.string.settings_grid_selector_subtitle),
             icon = Icons.Outlined.GridOn,
-            checked = settings.showGrid,
-            onCheckedChange = onUpdateShowGrid,
+            trailingValue = settings.compositionGrid.label,
+            onClick = { showGridSheet = true },
             testTag = "settings_grid_row",
           )
+          if (settings.compositionGrid == CompositionGridMode.GOLDEN_SPIRAL) {
+            SheerSettingsRow(
+              title = stringResource(R.string.settings_grid_spiral_orientation),
+              subtitle = settings.goldenSpiralOrientation.label,
+              icon = Icons.AutoMirrored.Outlined.RotateRight,
+              trailingValue = settings.goldenSpiralOrientation.label,
+              onClick = { showSpiralSheet = true },
+              testTag = "settings_spiral_orientation_row",
+            )
+          }
           SheerSettingsRow(
             title = stringResource(R.string.settings_aspect_title),
             subtitle = stringResource(R.string.settings_aspect_subtitle),
             icon = Icons.Outlined.AspectRatio,
             trailingValue = settings.defaultAspectRatio.label,
             onClick = { showAspectSheet = true },
-            showDivider = false,
             testTag = "settings_aspect_row",
+          )
+          SheerSettingsRow(
+            title = stringResource(R.string.settings_resolution_title),
+            subtitle = stringResource(R.string.settings_resolution_subtitle),
+            icon = Icons.Outlined.HighQuality,
+            trailingValue = currentResolutionLabel,
+            onClick = { showResolutionSheet = true },
+            showDivider = false,
+            testTag = "settings_resolution_row",
           )
 
           Spacer(modifier = Modifier.height(SheerTheme.spacing.dp24))
@@ -219,48 +272,172 @@ fun SettingsScreen(
       ) {
         Column(verticalArrangement = Arrangement.spacedBy(SheerTheme.spacing.dp8)) {
           AspectRatioOption.entries.forEach { option ->
-            val selected = option == settings.defaultAspectRatio
-            Surface(
+            SheetOptionCard(
+              title = option.label,
+              selected = option == settings.defaultAspectRatio,
+              testTag = "sheet_aspect_${option.name.lowercase()}",
               onClick = {
                 onUpdateDefaultAspectRatio(option)
                 showAspectSheet = false
               },
-              shape = SheerTheme.radius.smallShape,
-              color =
-                if (selected) SheerColors.Champagne.copy(alpha = 0.16f)
-                else SheerColors.DeepGraphite,
-              border =
-                BorderStroke(
-                  1.dp,
-                  if (selected) SheerColors.Champagne else SheerColors.Slate,
-                ),
-              modifier =
-                Modifier
-                  .fillMaxWidth()
-                  .minimumInteractiveComponentSize()
-                  .testTag("sheet_aspect_${option.name.lowercase()}"),
-            ) {
-              Row(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                Text(
-                  text = option.label,
-                  style = SheerTheme.typography.body,
-                  color = if (selected) SheerColors.Champagne else SheerColors.WarmIvory,
-                )
-                if (selected) {
-                  Text(
-                    text = stringResource(R.string.collection_active_badge),
-                    style = SheerTheme.typography.metadata,
-                    color = SheerColors.Champagne,
-                  )
-                }
-              }
-            }
+            )
           }
         }
+      }
+    }
+
+    if (showGridSheet) {
+      SheerBottomSheet(
+        title = stringResource(R.string.settings_grid_title),
+        onDismissRequest = { showGridSheet = false },
+      ) {
+        Column(verticalArrangement = Arrangement.spacedBy(SheerTheme.spacing.dp8)) {
+          CompositionGridMode.entries.forEach { mode ->
+            SheetOptionCard(
+              title = mode.label,
+              subtitle = mode.description,
+              selected = mode == settings.compositionGrid,
+              testTag = "sheet_grid_${mode.key}",
+              onClick = {
+                onUpdateCompositionGrid(mode)
+                showGridSheet = false
+              },
+            )
+          }
+        }
+      }
+    }
+
+    if (showSpiralSheet) {
+      SheerBottomSheet(
+        title = stringResource(R.string.settings_grid_spiral_orientation),
+        onDismissRequest = { showSpiralSheet = false },
+      ) {
+        Column(verticalArrangement = Arrangement.spacedBy(SheerTheme.spacing.dp8)) {
+          GoldenSpiralOrientation.entries.forEach { orientation ->
+            SheetOptionCard(
+              title = orientation.label,
+              selected = orientation == settings.goldenSpiralOrientation,
+              testTag = "sheet_spiral_${orientation.key}",
+              onClick = {
+                onUpdateGoldenSpiralOrientation(orientation)
+                showSpiralSheet = false
+              },
+            )
+          }
+        }
+      }
+    }
+
+    if (showResolutionSheet) {
+      SheerBottomSheet(
+        title = stringResource(R.string.settings_resolution_title),
+        onDismissRequest = { showResolutionSheet = false },
+      ) {
+        Column(verticalArrangement = Arrangement.spacedBy(SheerTheme.spacing.dp8)) {
+          Text(
+            text = stringResource(R.string.settings_resolution_unavailable_hint),
+            style = SheerTheme.typography.metadata,
+            color = SheerColors.MutedGrey,
+          )
+          if (supportedResolutions.isEmpty()) {
+            Text(
+              text = stringResource(R.string.resolution_no_sizes_yet),
+              style = SheerTheme.typography.body,
+              color = SheerColors.IvoryShade,
+              modifier = Modifier.padding(vertical = SheerTheme.spacing.dp8),
+            )
+          }
+          evaluatedPresets.forEach { option ->
+            val enabled = option.isSupported
+            val subtitle =
+              when {
+                option.matchedResolution != null -> option.matchedResolution.displayLabel()
+                option.unavailableReason != null -> option.unavailableReason
+                else -> null
+              }
+            SheetOptionCard(
+              title = option.preset.label,
+              subtitle = subtitle,
+              selected = settings.preferredCaptureResolution == option.preset.key,
+              enabled = enabled,
+              testTag = "sheet_res_${option.preset.key}",
+              onClick = {
+                onUpdatePreferredCaptureResolution(option.preset.key)
+                showResolutionSheet = false
+              },
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun SheetOptionCard(
+  title: String,
+  selected: Boolean,
+  testTag: String,
+  onClick: () -> Unit,
+  subtitle: String? = null,
+  enabled: Boolean = true,
+) {
+  Surface(
+    onClick = onClick,
+    enabled = enabled,
+    shape = SheerTheme.radius.smallShape,
+    color =
+      when {
+        !enabled -> SheerColors.DeepGraphite.copy(alpha = 0.55f)
+        selected -> SheerColors.Champagne.copy(alpha = 0.16f)
+        else -> SheerColors.DeepGraphite
+      },
+    border =
+      BorderStroke(
+        1.dp,
+        when {
+          !enabled -> SheerColors.Slate.copy(alpha = 0.45f)
+          selected -> SheerColors.Champagne
+          else -> SheerColors.Slate
+        },
+      ),
+    modifier =
+      Modifier
+        .fillMaxWidth()
+        .minimumInteractiveComponentSize()
+        .testTag(testTag),
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = title,
+          style = SheerTheme.typography.body,
+          color =
+            when {
+              !enabled -> SheerColors.MutedGrey.copy(alpha = 0.6f)
+              selected -> SheerColors.Champagne
+              else -> SheerColors.WarmIvory
+            },
+        )
+        if (subtitle != null) {
+          Text(
+            text = subtitle,
+            style = SheerTheme.typography.metadata,
+            color = if (enabled) SheerColors.MutedGrey else SheerColors.MutedGrey.copy(alpha = 0.55f),
+          )
+        }
+      }
+      if (selected) {
+        Text(
+          text = stringResource(R.string.collection_active_badge),
+          style = SheerTheme.typography.metadata,
+          color = SheerColors.Champagne,
+        )
       }
     }
   }

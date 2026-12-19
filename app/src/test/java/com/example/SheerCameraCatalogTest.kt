@@ -39,10 +39,13 @@ import org.robolectric.annotation.Config
 class SheerCameraCatalogTest {
 
   @Test
-  fun `expanded catalog accounts for all 39 reference entries without duplicates`() {
-    assertEquals(12, SheerCameraCatalog.cameras.size)
+  fun `expanded catalog accounts for all 40 reference entries without duplicates`() {
+    assertEquals(13, SheerCameraCatalog.cameras.size)
     assertEquals(27, SheerCameraCatalog.plannedEntries.size)
-    assertEquals(39, SheerCameraCatalog.totalCatalogCount)
+    assertEquals(40, SheerCameraCatalog.totalCatalogCount)
+    assertEquals("nokia", SheerCameraCatalog.cameras.first().id)
+    assertTrue(SheerCameraCatalog.cameras.first().isFlagship)
+    assertEquals("nokia", SheerPresets.all.first().id)
     assertEquals(
       SheerPresets.all.map { it.id }.toSet(),
       SheerCameraCatalog.cameras.map { it.presetId }.toSet(),
@@ -55,7 +58,7 @@ class SheerCameraCatalogTest {
     val allRefs =
       SheerCameraCatalog.cameras.map { it.referenceLabel.lowercase() } +
         SheerCameraCatalog.plannedEntries.map { it.referenceLabel.lowercase() }
-    assertEquals("Reference entries must not be duplicated or merged", 39, allRefs.toSet().size)
+    assertEquals("Reference entries must not be duplicated or merged", 40, allRefs.toSet().size)
 
     SheerCameraCatalog.cameras.forEach { camera ->
       assertTrue("${camera.displayName} must be shootable", camera.isShootable)
@@ -79,11 +82,13 @@ class SheerCameraCatalogTest {
       assertTrue(entry.statusLabel.isNotBlank())
     }
 
-    // Legacy IDs normalize cleanly while Mono 400 stays intact
+    // Legacy IDs normalize cleanly while Mono 400 and unknown/null fallback stay intact
     assertEquals(SheerImagingProfiles.ID_JUNE, SheerCameraCatalog.findByPresetId("sh_01").id)
     assertEquals(SheerImagingProfiles.ID_FRANKIE, SheerCameraCatalog.findByPresetId("sh_03").id)
     assertEquals(SheerImagingProfiles.ID_MONO_400, SheerCameraCatalog.findByPresetId("sh_02").id)
     assertEquals("Mono 400", SheerCameraCatalog.findByPresetId("sh_02").displayName)
+    assertEquals(SheerImagingProfiles.ID_JUNE, SheerPresets.normalizePresetId(null))
+    assertEquals(SheerImagingProfiles.ID_JUNE, SheerPresets.normalizePresetId("unknown_legacy"))
   }
 
   @Test
@@ -122,11 +127,11 @@ class SheerCameraCatalogTest {
 
   @Test
   fun `category filtering and counts match digital, film, instant, video, and favorites`() {
-    assertEquals(12, SheerCameraCatalog.camerasForCategory(CameraCategory.ALL).size)
+    assertEquals(13, SheerCameraCatalog.camerasForCategory(CameraCategory.ALL).size)
     assertEquals(27, SheerCameraCatalog.plannedForCategory(CameraCategory.ALL).size)
 
     assertEquals(
-      setOf("june", "mabel", "frankie", "pico_04", "pocket_c", "street_28"),
+      setOf("nokia", "june", "mabel", "frankie", "pico_04", "pocket_c", "street_28"),
       SheerCameraCatalog.camerasForCategory(CameraCategory.DIGITAL_CCD).map { it.id }.toSet(),
     )
     assertEquals(7, SheerCameraCatalog.plannedForCategory(CameraCategory.DIGITAL_CCD).size)
@@ -174,8 +179,12 @@ class SheerCameraCatalogTest {
       SheerCameraCatalog.camerasForCategory(CameraCategory.ALL, query = "Disposable 35mm").map { it.id },
     )
     assertEquals(
-      listOf("pico_04"),
+      listOf("nokia"),
       SheerCameraCatalog.camerasForCategory(CameraCategory.ALL, query = "Nokia").map { it.id },
+    )
+    assertEquals(
+      listOf("pico_04"),
+      SheerCameraCatalog.camerasForCategory(CameraCategory.ALL, query = "Early Mobile VGA").map { it.id },
     )
     assertEquals(
       listOf("street_28"),
@@ -198,11 +207,11 @@ class SheerCameraCatalogTest {
   }
 
   @Test
-  fun `all 11 LUT assets load cleanly and produce 12 distinct imaging outputs`() {
+  fun `all 12 LUT assets load cleanly and produce 13 distinct imaging outputs`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val lutRepo = SheerLutRepository(context)
 
-    assertEquals(11, SheerImagingProfiles.ALL_LUT_ASSETS.size)
+    assertEquals(12, SheerImagingProfiles.ALL_LUT_ASSETS.size)
     SheerImagingProfiles.ALL_LUT_ASSETS.forEach { asset ->
       val lut = lutRepo.loadLut(asset)
       assertEquals("$asset must be a 33^3 cube", 33, lut.size)
@@ -242,7 +251,9 @@ class SheerCameraCatalogTest {
       )
       signatures[signature] = camera.displayName
     }
-    assertEquals(12, signatures.size)
+    assertEquals(13, signatures.size)
+    assertEquals(1.0f, SheerImagingProfiles.forPresetId("nokia", lutRepo).pixelScale, 0.001f)
+    assertEquals(3.5f, SheerImagingProfiles.forPresetId("pico_04", lutRepo).pixelScale, 0.001f)
   }
 
   @Test
