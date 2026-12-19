@@ -1,7 +1,6 @@
 package com.example.imaging
 
 import kotlin.math.abs
-import kotlin.math.sin
 
 /**
  * Shared tone, monochrome luminance, highlight-shoulder, shadow-toe, and sensor-texture math.
@@ -19,13 +18,33 @@ object SheerToneMath {
   // Shared 5-tap cross unsharp mask constants (matching GLSL FRAGMENT_SHADER).
   const val SHARPEN_GAIN = 0.90f
   const val SHARPEN_DELTA_CLAMP = 0.18f
+  const val REFERENCE_SHARPEN_LONG_EDGE = 640.0f
+  const val MAX_SHARPEN_RADIUS_PX = 16
 
-  // Deterministic chroma noise coordinate offsets (matching GLSL FRAGMENT_SHADER).
-  const val CHROMA_R_OFFSET_X = 37.0f
-  const val CHROMA_R_OFFSET_Y = 17.0f
-  const val CHROMA_B_OFFSET_X = 13.0f
-  const val CHROMA_B_OFFSET_Y = 61.0f
+  // Hash-without-Sine constants (Dave Hoskins 4djSRW, MIT License; matching GLSL FRAGMENT_SHADER).
+  const val HASH_PX_SCALE = 0.1031f
+  const val HASH_PY_SCALE = 0.1030f
+  const val HASH_PZ_SCALE = 0.0973f
+  const val HASH_OFFSET = 33.33f
+  const val HASH_COORD_CENTER = 0.5f
   const val CHROMA_GREEN_COUNTER = -0.35f
+
+  /**
+   * Computes a shared resolution-independent sharpening radius in integer pixels/texels so
+   * live preview (720p/1080p) and full-resolution captures (12MP/50MP) sample matching normalized
+   * edge offsets (~0.156% of long edge):
+   * - 720p  (1280x720)  -> 2 px  (0.00156)
+   * - 1080p (1920x1080) -> 3 px  (0.00156)
+   * - 12MP  (4000x3000) -> 6 px  (0.00150)
+   * - 50MP  (8160x6120) -> 13 px (0.00159)
+   */
+  fun computeSharpenRadiusPixels(width: Int, height: Int): Int {
+    if (width <= 1 || height <= 1) return 1
+    val longEdge = maxOf(width, height).toFloat()
+    return kotlin.math.round(longEdge / REFERENCE_SHARPEN_LONG_EDGE)
+      .toInt()
+      .coerceIn(1, MAX_SHARPEN_RADIUS_PX)
+  }
 
   /**
    * Computes a resolution-independent pixelation grid (cellsX, cellsY) so preview and
@@ -189,29 +208,52 @@ object SheerToneMath {
   }
 
   /**
-   * Deterministic spatial hash in [-1f, 1f] matching GLSL hash(vec2).
+   * Deterministic sine-free spatial hash in `[-1f, 1f]` adapted from Dave Hoskins'
+   * "Hash without Sine" (`4djSRW`, MIT License, Copyright (c) 2014 David Hoskins).
+   * Matches GLSL `hash32(pixelCoord + 0.5).x * 2.0 - 1.0`.
    */
   fun spatialHashSigned(x: Int, y: Int): Float {
-    val dot = x * 12.9898f + y * 78.233f
-    val raw = sin(dot) * 43758.547f
-    val frac = raw - kotlin.math.floor(raw)
+    val px = x + HASH_COORD_CENTER
+    val py = y + HASH_COORD_CENTER
+    var p3x = px * HASH_PX_SCALE
+    p3x -= kotlin.math.floor(p3x)
+    var p3y = py * HASH_PY_SCALE
+    p3y -= kotlin.math.floor(p3y)
+    var p3z = px * HASH_PZ_SCALE
+    p3z -= kotlin.math.floor(p3z)
+    val d = p3x * (p3y + HASH_OFFSET) + p3y * (p3x + HASH_OFFSET) + p3z * (p3z + HASH_OFFSET)
+    p3x += d
+    p3y += d
+    p3z += d
+    val h = (p3x + p3y) * p3z
+    val frac = h - kotlin.math.floor(h)
     return frac * 2.0f - 1.0f
   }
 
   /**
-   * Deterministic spatial hash at an offset coordinate in [-1f, 1f], matching GLSL
-   * `hashSigned(pixelCoord + vec2(offsetX, offsetY))` for independent chroma speckle.
+   * Computes 3 uncorrelated deterministic sine-free hash values in `[-1f, 1f]`
+   * (luma, chroma R, chroma B) matching GLSL `hash32(pixelCoord + 0.5) * 2.0 - 1.0`
+   * (Dave Hoskins `4djSRW`, MIT License).
    */
-  fun spatialHashSignedOffset(
-    x: Int,
-    y: Int,
-    offsetX: Float,
-    offsetY: Float,
-  ): Float {
-    val dot = (x + offsetX) * 12.9898f + (y + offsetY) * 78.233f
-    val raw = sin(dot) * 43758.547f
-    val frac = raw - kotlin.math.floor(raw)
-    return frac * 2.0f - 1.0f
+  fun spatialHash3SignedInto(x: Int, y: Int, outHash3: FloatArray) {
+    val px = x + HASH_COORD_CENTER
+    val py = y + HASH_COORD_CENTER
+    var p3x = px * HASH_PX_SCALE
+    p3x -= kotlin.math.floor(p3x)
+    var p3y = py * HASH_PY_SCALE
+    p3y -= kotlin.math.floor(p3y)
+    var p3z = px * HASH_PZ_SCALE
+    p3z -= kotlin.math.floor(p3z)
+    val d = p3x * (p3y + HASH_OFFSET) + p3y * (p3x + HASH_OFFSET) + p3z * (p3z + HASH_OFFSET)
+    p3x += d
+    p3y += d
+    p3z += d
+    val h0 = (p3x + p3y) * p3z
+    val h1 = (p3x + p3z) * p3y
+    val h2 = (p3y + p3z) * p3x
+    outHash3[0] = (h0 - kotlin.math.floor(h0)) * 2.0f - 1.0f
+    outHash3[1] = (h1 - kotlin.math.floor(h1)) * 2.0f - 1.0f
+    outHash3[2] = (h2 - kotlin.math.floor(h2)) * 2.0f - 1.0f
   }
 
   /**
@@ -543,22 +585,31 @@ object SheerToneMath {
     if (spec.sensorNoiseAmount > 0f || spec.chromaNoiseAmount > 0f) {
       val luma = (0.2126f * curR + 0.7152f * curG + 0.0722f * curB).coerceIn(0f, 1f)
       val blackWhiteGuard = (luma * 8.0f).coerceAtMost(1f) * ((1.0f - luma) * 8.0f).coerceAtMost(1f)
-      val lumaNoise =
-        if (spec.sensorNoiseAmount > 0f) {
-          val noiseEnv = computeNoiseEnvelope(luma, spec.shadowNoiseBoost)
-          spatialHashSigned(x, y) * spec.sensorNoiseAmount * noiseEnv * blackWhiteGuard
-        } else {
-          0f
-        }
       if (spec.chromaNoiseAmount > 0f) {
+        val hash3 = FloatArray(3)
+        spatialHash3SignedInto(x, y, hash3)
+        val lumaNoise =
+          if (spec.sensorNoiseAmount > 0f) {
+            val noiseEnv = computeNoiseEnvelope(luma, spec.shadowNoiseBoost)
+            hash3[0] * spec.sensorNoiseAmount * noiseEnv * blackWhiteGuard
+          } else {
+            0f
+          }
         val chromaAmp = spec.chromaNoiseAmount * computeChromaNoiseEnvelope(luma) * blackWhiteGuard
-        val dR = spatialHashSignedOffset(x, y, CHROMA_R_OFFSET_X, CHROMA_R_OFFSET_Y) * chromaAmp
-        val dB = spatialHashSignedOffset(x, y, CHROMA_B_OFFSET_X, CHROMA_B_OFFSET_Y) * chromaAmp
+        val dR = hash3[1] * chromaAmp
+        val dB = hash3[2] * chromaAmp
         val dG = CHROMA_GREEN_COUNTER * (dR + dB)
         curR = (curR + lumaNoise + dR).coerceIn(0f, 1f)
         curG = (curG + lumaNoise + dG).coerceIn(0f, 1f)
         curB = (curB + lumaNoise + dB).coerceIn(0f, 1f)
       } else {
+        val lumaNoise =
+          if (spec.sensorNoiseAmount > 0f) {
+            val noiseEnv = computeNoiseEnvelope(luma, spec.shadowNoiseBoost)
+            spatialHashSigned(x, y) * spec.sensorNoiseAmount * noiseEnv * blackWhiteGuard
+          } else {
+            0f
+          }
         curR = (curR + lumaNoise).coerceIn(0f, 1f)
         curG = (curG + lumaNoise).coerceIn(0f, 1f)
         curB = (curB + lumaNoise).coerceIn(0f, 1f)

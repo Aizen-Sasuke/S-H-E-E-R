@@ -9,8 +9,10 @@ import android.graphics.Bitmap
  * cell centers using GL_LINEAR-equivalent bilinear interpolation into a compact `cellsX * cellsY`
  * buffer (~200 KB even for 50MP captures) matching the GLSL fragment shader model in
  * [SheerGlPreviewProcessor].
- * When [ImagingProfileSpec.sharpening] > 0.0001, uses a 3-row rolling source buffer (`O(width)`)
- * to apply a halo-clamped 5-tap cross unsharp mask before grading.
+ * When [ImagingProfileSpec.sharpening] > 0.0001, uses a circular `(2 * r + 1)`-row rolling source
+ * buffer (`O(r * width)`, ~0.84 MB at 50 MP) to apply a resolution-independent, halo-clamped
+ * 5-tap cross unsharp mask matching [SheerGlPreviewProcessor].
+ * Noise uses Dave Hoskins' sine-free `hash32` (`4djSRW`, MIT License) with precomputed X tables.
  */
 object SheerBitmapEffectProcessor {
 
@@ -55,21 +57,21 @@ object SheerBitmapEffectProcessor {
     val chromaNoiseAmount = profile.chromaNoiseAmount
     val hasChromaNoise = !isMono && chromaNoiseAmount > 0f
     val hasAnyNoise = hasLumaNoise || hasChromaNoise
-    val xHashTable =
+    val xP3xTable =
       if (hasAnyNoise) {
-        FloatArray(width) { x -> x * 12.9898f }
+        FloatArray(width) { x ->
+          val v = (x + SheerToneMath.HASH_COORD_CENTER) * SheerToneMath.HASH_PX_SCALE
+          v - v.toInt()
+        }
       } else {
         null
       }
-    val xChromaRTable =
-      if (hasChromaNoise) {
-        FloatArray(width) { x -> (x + SheerToneMath.CHROMA_R_OFFSET_X) * 12.9898f }
-      } else {
-        null
-      }
-    val xChromaBTable =
-      if (hasChromaNoise) {
-        FloatArray(width) { x -> (x + SheerToneMath.CHROMA_B_OFFSET_X) * 12.9898f }
+    val xP3zTable =
+      if (hasAnyNoise) {
+        FloatArray(width) { x ->
+          val v = (x + SheerToneMath.HASH_COORD_CENTER) * SheerToneMath.HASH_PZ_SCALE
+          v - v.toInt()
+        }
       } else {
         null
       }
@@ -78,6 +80,8 @@ object SheerBitmapEffectProcessor {
     val hasSharpening = sharpening > 0.0001f && width > 1 && height > 1
     val sharpenGain = sharpening * SheerToneMath.SHARPEN_GAIN
     val sharpenClamp = SheerToneMath.SHARPEN_DELTA_CLAMP
+    val sharpenRadius =
+      if (hasSharpening) SheerToneMath.computeSharpenRadiusPixels(width, height) else 1
     val inv255 = 1.0f / 255.0f
 
     if (profile.pixelScale > 1.01f && width > 1 && height > 1) {
@@ -135,9 +139,9 @@ object SheerBitmapEffectProcessor {
           val cellRowOffset = SheerToneMath.computeCellIndex(y, height, cellsY) * cellsX
           val ny = (y.toFloat() * invHm1) * 2.0f - 1.0f
           val nySq = ny * ny
-          val yHashTerm = y * 78.233f
-          val yChromaRYTerm = (y + SheerToneMath.CHROMA_R_OFFSET_Y) * 78.233f
-          val yChromaBYTerm = (y + SheerToneMath.CHROMA_B_OFFSET_Y) * 78.233f
+          val rowP3yRaw = (y + SheerToneMath.HASH_COORD_CENTER) * SheerToneMath.HASH_PY_SCALE
+          val rowP3y = rowP3yRaw - rowP3yRaw.toInt()
+          val rowP3yPlus33 = rowP3y + SheerToneMath.HASH_OFFSET
 
           if (!hasVignette && !hasAnyNoise) {
             for (x in 0 until width) {
@@ -174,6 +178,12 @@ object SheerBitmapEffectProcessor {
               if (hasAnyNoise) {
                 val luma = if (isMono) cr else (0.2126f * cr + 0.7152f * cg + 0.0722f * cb).coerceIn(0f, 1f)
                 val blackWhiteGuard = (luma * 8.0f).coerceAtMost(1f) * ((1.0f - luma) * 8.0f).coerceAtMost(1f)
+                val bx = xP3xTable!![x]
+                val bz = xP3zTable!![x]
+                val d = bx * rowP3yPlus33 + rowP3y * (bx + SheerToneMath.HASH_OFFSET) + bz * (bz + SheerToneMath.HASH_OFFSET)
+                val qx = bx + d
+                val qy = rowP3y + d
+                val qz = bz + d
                 val lumaNoise =
                   if (hasLumaNoise) {
                     val midtoneEnv = 0.30f + 0.70f * (1.0f - kotlin.math.abs(2.0f * luma - 1.0f))
@@ -185,8 +195,8 @@ object SheerBitmapEffectProcessor {
                       } else {
                         midtoneEnv
                       }
-                    val raw = kotlin.math.sin(xHashTable!![x] + yHashTerm) * 43758.547f
-                    val hash = (raw - kotlin.math.floor(raw)) * 2.0f - 1.0f
+                    val h0 = (qx + qy) * qz
+                    val hash = (h0 - h0.toInt()) * 2.0f - 1.0f
                     hash * noiseAmount * noiseEnv * blackWhiteGuard
                   } else {
                     0f
@@ -199,10 +209,10 @@ object SheerBitmapEffectProcessor {
                 } else if (hasChromaNoise) {
                   val inv = 1.0f - luma
                   val chromaAmp = chromaNoiseAmount * (0.28f + 0.72f * inv * inv) * blackWhiteGuard
-                  val rawR = kotlin.math.sin(xChromaRTable!![x] + yChromaRYTerm) * 43758.547f
-                  val dR = ((rawR - kotlin.math.floor(rawR)) * 2.0f - 1.0f) * chromaAmp
-                  val rawB = kotlin.math.sin(xChromaBTable!![x] + yChromaBYTerm) * 43758.547f
-                  val dB = ((rawB - kotlin.math.floor(rawB)) * 2.0f - 1.0f) * chromaAmp
+                  val h1 = (qx + qz) * qy
+                  val dR = ((h1 - h1.toInt()) * 2.0f - 1.0f) * chromaAmp
+                  val h2 = (qy + qz) * qx
+                  val dB = ((h2 - h2.toInt()) * 2.0f - 1.0f) * chromaAmp
                   val dG = SheerToneMath.CHROMA_GREEN_COUNTER * (dR + dB)
                   cr = (cr + lumaNoise + dR).coerceIn(0f, 1f)
                   cg = (cg + lumaNoise + dG).coerceIn(0f, 1f)
@@ -255,38 +265,54 @@ object SheerBitmapEffectProcessor {
     val hasBloom = bloom > 0.0001f
     val bloomScale = bloom * 0.22f
 
-    // Allocate 3-row rolling source buffer (O(width), never a full-frame copy) only when sharpening.
-    var prevSrc: IntArray? = null
-    var currSrc: IntArray? = null
-    var nextSrc: IntArray? = null
-    if (hasSharpening) {
-      val rPrev = IntArray(width)
-      val rCurr = IntArray(width)
-      val rNext = IntArray(width)
-      target.getPixels(rCurr, 0, width, 0, 0, width, 1)
-      System.arraycopy(rCurr, 0, rPrev, 0, width)
-      if (height > 1) {
-        target.getPixels(rNext, 0, width, 0, 1, width, 1)
+    // Allocate circular (2 * r + 1)-row rolling source buffer (O(r * width), never a full-frame copy).
+    val ringSize = if (hasSharpening) (2 * sharpenRadius + 1) else 0
+    val ring: Array<IntArray>? =
+      if (hasSharpening) {
+        Array(ringSize) { IntArray(width) }.also { buf ->
+          // Slot r holds row 0; slots 0..r-1 clamp to row 0.
+          target.getPixels(buf[sharpenRadius], 0, width, 0, 0, width, 1)
+          for (slot in 0 until sharpenRadius) {
+            System.arraycopy(buf[sharpenRadius], 0, buf[slot], 0, width)
+          }
+          // Slots r+1..2r hold rows 1..r clamped at height - 1.
+          for (k in 1..sharpenRadius) {
+            val dst = buf[sharpenRadius + k]
+            if (k < height) {
+              target.getPixels(dst, 0, width, 0, k, width, 1)
+            } else {
+              System.arraycopy(buf[sharpenRadius + k - 1], 0, dst, 0, width)
+            }
+          }
+        }
       } else {
-        System.arraycopy(rCurr, 0, rNext, 0, width)
+        null
       }
-      prevSrc = rPrev
-      currSrc = rCurr
-      nextSrc = rNext
-    }
+    var ringHead = 0
+    val maxX = width - 1
 
     for (y in 0 until height) {
-      if (!hasSharpening) {
+      val srcCurr: IntArray?
+      val srcUp: IntArray?
+      val srcDown: IntArray?
+      if (hasSharpening) {
+        val rBuf = ring!!
+        srcUp = rBuf[ringHead]
+        val currIdx = ringHead + sharpenRadius
+        srcCurr = rBuf[if (currIdx >= ringSize) currIdx - ringSize else currIdx]
+        val downIdx = ringHead + 2 * sharpenRadius
+        srcDown = rBuf[if (downIdx >= ringSize) downIdx - ringSize else downIdx]
+      } else {
         target.getPixels(rowBuffer, 0, width, 0, y, width, 1)
+        srcCurr = null
+        srcUp = null
+        srcDown = null
       }
-      val srcCurr = currSrc
-      val srcPrev = prevSrc
-      val srcNext = nextSrc
       val ny = (y.toFloat() * invHm1) * 2.0f - 1.0f
       val nySq = ny * ny
-      val yHashTerm = y * 78.233f
-      val yChromaRYTerm = (y + SheerToneMath.CHROMA_R_OFFSET_Y) * 78.233f
-      val yChromaBYTerm = (y + SheerToneMath.CHROMA_B_OFFSET_Y) * 78.233f
+      val rowP3yRaw = (y + SheerToneMath.HASH_COORD_CENTER) * SheerToneMath.HASH_PY_SCALE
+      val rowP3y = rowP3yRaw - rowP3yRaw.toInt()
+      val rowP3yPlus33 = rowP3y + SheerToneMath.HASH_OFFSET
 
       for (x in 0 until width) {
         val argb = if (hasSharpening) srcCurr!![x] else rowBuffer[x]
@@ -296,10 +322,12 @@ object SheerBitmapEffectProcessor {
         var curB = (argb and 0xFF) * inv255
 
         if (hasSharpening) {
-          val leftArgb = srcCurr!![if (x > 0) x - 1 else 0]
-          val rightArgb = srcCurr[if (x + 1 < width) x + 1 else width - 1]
-          val upArgb = srcPrev!![x]
-          val downArgb = srcNext!![x]
+          val lx = if (x >= sharpenRadius) x - sharpenRadius else 0
+          val rx = if (x + sharpenRadius <= maxX) x + sharpenRadius else maxX
+          val leftArgb = srcCurr!![lx]
+          val rightArgb = srcCurr[rx]
+          val upArgb = srcUp!![x]
+          val downArgb = srcDown!![x]
           val avgR =
             0.25f *
               (((leftArgb ushr 16) and 0xFF) +
@@ -370,8 +398,14 @@ object SheerBitmapEffectProcessor {
                 midtoneEnv
               }
             val blackWhiteGuard = (tone * 8.0f).coerceAtMost(1f) * ((1.0f - tone) * 8.0f).coerceAtMost(1f)
-            val raw = kotlin.math.sin(xHashTable!![x] + yHashTerm) * 43758.547f
-            val hash = (raw - kotlin.math.floor(raw)) * 2.0f - 1.0f
+            val bx = xP3xTable!![x]
+            val bz = xP3zTable!![x]
+            val d = bx * rowP3yPlus33 + rowP3y * (bx + SheerToneMath.HASH_OFFSET) + bz * (bz + SheerToneMath.HASH_OFFSET)
+            val qx = bx + d
+            val qy = rowP3y + d
+            val qz = bz + d
+            val h0 = (qx + qy) * qz
+            val hash = (h0 - h0.toInt()) * 2.0f - 1.0f
             tone = (tone + hash * noiseAmount * noiseEnv * blackWhiteGuard).coerceIn(0f, 1f)
           }
           val itone = (tone * 255.0f + 0.5f).toInt().coerceIn(0, 255)
@@ -421,6 +455,12 @@ object SheerBitmapEffectProcessor {
           if (hasAnyNoise) {
             val luma = (0.2126f * curR + 0.7152f * curG + 0.0722f * curB).coerceIn(0f, 1f)
             val blackWhiteGuard = (luma * 8.0f).coerceAtMost(1f) * ((1.0f - luma) * 8.0f).coerceAtMost(1f)
+            val bx = xP3xTable!![x]
+            val bz = xP3zTable!![x]
+            val d = bx * rowP3yPlus33 + rowP3y * (bx + SheerToneMath.HASH_OFFSET) + bz * (bz + SheerToneMath.HASH_OFFSET)
+            val qx = bx + d
+            val qy = rowP3y + d
+            val qz = bz + d
             val lumaNoise =
               if (hasLumaNoise) {
                 val midtoneEnv = 0.30f + 0.70f * (1.0f - kotlin.math.abs(2.0f * luma - 1.0f))
@@ -432,8 +472,8 @@ object SheerBitmapEffectProcessor {
                   } else {
                     midtoneEnv
                   }
-                val raw = kotlin.math.sin(xHashTable!![x] + yHashTerm) * 43758.547f
-                val hash = (raw - kotlin.math.floor(raw)) * 2.0f - 1.0f
+                val h0 = (qx + qy) * qz
+                val hash = (h0 - h0.toInt()) * 2.0f - 1.0f
                 hash * noiseAmount * noiseEnv * blackWhiteGuard
               } else {
                 0f
@@ -441,10 +481,10 @@ object SheerBitmapEffectProcessor {
             if (hasChromaNoise) {
               val inv = 1.0f - luma
               val chromaAmp = chromaNoiseAmount * (0.28f + 0.72f * inv * inv) * blackWhiteGuard
-              val rawR = kotlin.math.sin(xChromaRTable!![x] + yChromaRYTerm) * 43758.547f
-              val dR = ((rawR - kotlin.math.floor(rawR)) * 2.0f - 1.0f) * chromaAmp
-              val rawB = kotlin.math.sin(xChromaBTable!![x] + yChromaBYTerm) * 43758.547f
-              val dB = ((rawB - kotlin.math.floor(rawB)) * 2.0f - 1.0f) * chromaAmp
+              val h1 = (qx + qz) * qy
+              val dR = ((h1 - h1.toInt()) * 2.0f - 1.0f) * chromaAmp
+              val h2 = (qy + qz) * qx
+              val dB = ((h2 - h2.toInt()) * 2.0f - 1.0f) * chromaAmp
               val dG = SheerToneMath.CHROMA_GREEN_COUNTER * (dR + dB)
               curR = (curR + lumaNoise + dR).coerceIn(0f, 1f)
               curG = (curG + lumaNoise + dG).coerceIn(0f, 1f)
@@ -465,16 +505,19 @@ object SheerBitmapEffectProcessor {
       target.setPixels(rowBuffer, 0, width, 0, y, width, 1)
 
       if (hasSharpening && y + 1 < height) {
-        val recycled = prevSrc!!
-        prevSrc = currSrc
-        currSrc = nextSrc
-        nextSrc = recycled
-        val nextY = y + 2
-        if (nextY < height) {
-          target.getPixels(recycled, 0, width, 0, nextY, width, 1)
+        val rBuf = ring!!
+        val evictedSlot = ringHead
+        val newSrcY = y + 1 + sharpenRadius
+        if (newSrcY < height) {
+          target.getPixels(rBuf[evictedSlot], 0, width, 0, newSrcY, width, 1)
         } else {
-          System.arraycopy(currSrc!!, 0, recycled, 0, width)
+          // Copy unmodified bottom row already buffered in the ring.
+          val lastIdx = ringHead + 2 * sharpenRadius
+          val lastSlot = rBuf[if (lastIdx >= ringSize) lastIdx - ringSize else lastIdx]
+          System.arraycopy(lastSlot, 0, rBuf[evictedSlot], 0, width)
         }
+        ringHead++
+        if (ringHead == ringSize) ringHead = 0
       }
     }
     return target

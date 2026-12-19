@@ -6,6 +6,9 @@
  *   and 5-tap cross unsharp mask concept (extended with halo clamping).
  * - AndroidX Media3 (`SingleColorLut`, Copyright 2022 The Android Open Source Project, Apache-2.0):
  *   RGB cube domain normalization and LUT dimension generalization.
+ * - Hash without Sine (`hash32`, https://www.shadertoy.com/view/4djSRW,
+ *   Copyright (c) 2014 David Hoskins, MIT License):
+ *   Sine-free deterministic 3-channel spatial hash compatible with OpenGL ES 2.0 (GLSL ES 1.00).
  */
 package com.example.imaging
 
@@ -95,6 +98,7 @@ class SheerGlPreviewProcessor(
   private var uChromaNoiseAmountLoc = -1
   private var uShadowNoiseBoostLoc = -1
   private var uSharpeningLoc = -1
+  private var uSharpenStepUvLoc = -1
   private var uTemperatureLoc = -1
   private var uTintLoc = -1
   private var uVignetteLoc = -1
@@ -400,17 +404,25 @@ class SheerGlPreviewProcessor(
         GLES20.glUniform1f(uChromaNoiseAmountLoc, profile.chromaNoiseAmount)
         GLES20.glUniform1f(uShadowNoiseBoostLoc, profile.shadowNoiseBoost)
         GLES20.glUniform1f(uSharpeningLoc, profile.sharpening)
+        val outW = outputSize.width.coerceAtLeast(1)
+        val outH = outputSize.height.coerceAtLeast(1)
+        val (cellsX, cellsY) =
+          SheerToneMath.computePixelGrid(
+            width = outW,
+            height = outH,
+            pixelScale = profile.pixelScale,
+          )
+        if (profile.pixelScale > 1.01f) {
+          GLES20.glUniform2f(uSharpenStepUvLoc, 1.0f / cellsX.toFloat(), 1.0f / cellsY.toFloat())
+        } else {
+          val sharpenRadiusPx = SheerToneMath.computeSharpenRadiusPixels(outW, outH).toFloat()
+          GLES20.glUniform2f(uSharpenStepUvLoc, sharpenRadiusPx / outW.toFloat(), sharpenRadiusPx / outH.toFloat())
+        }
         GLES20.glUniform1f(uTemperatureLoc, profile.temperature)
         GLES20.glUniform1f(uTintLoc, profile.tint)
         GLES20.glUniform1f(uVignetteLoc, profile.vignette)
         GLES20.glUniform1f(uBloomLoc, profile.bloom)
         GLES20.glUniform1f(uPixelScaleLoc, profile.pixelScale)
-        val (cellsX, cellsY) =
-          SheerToneMath.computePixelGrid(
-            width = outputSize.width.coerceAtLeast(1),
-            height = outputSize.height.coerceAtLeast(1),
-            pixelScale = profile.pixelScale,
-          )
         GLES20.glUniform2f(uPixelCellsLoc, cellsX.toFloat(), cellsY.toFloat())
       } else {
         GLES20.glUniform1f(uEnabledLoc, 0f)
@@ -424,6 +436,7 @@ class SheerGlPreviewProcessor(
         GLES20.glUniform1f(uChromaNoiseAmountLoc, 0.0f)
         GLES20.glUniform1f(uShadowNoiseBoostLoc, 0.0f)
         GLES20.glUniform1f(uSharpeningLoc, 0.0f)
+        GLES20.glUniform2f(uSharpenStepUvLoc, 0.0f, 0.0f)
         GLES20.glUniform1f(uTemperatureLoc, 0.0f)
         GLES20.glUniform1f(uTintLoc, 0.0f)
         GLES20.glUniform1f(uVignetteLoc, 0.0f)
@@ -560,6 +573,7 @@ class SheerGlPreviewProcessor(
     uChromaNoiseAmountLoc = GLES20.glGetUniformLocation(glProgram, "uChromaNoiseAmount")
     uShadowNoiseBoostLoc = GLES20.glGetUniformLocation(glProgram, "uShadowNoiseBoost")
     uSharpeningLoc = GLES20.glGetUniformLocation(glProgram, "uSharpening")
+    uSharpenStepUvLoc = GLES20.glGetUniformLocation(glProgram, "uSharpenStepUv")
     uTemperatureLoc = GLES20.glGetUniformLocation(glProgram, "uTemperature")
     uTintLoc = GLES20.glGetUniformLocation(glProgram, "uTint")
     uVignetteLoc = GLES20.glGetUniformLocation(glProgram, "uVignette")
@@ -819,6 +833,7 @@ class SheerGlPreviewProcessor(
       uniform float uChromaNoiseAmount;
       uniform float uShadowNoiseBoost;
       uniform float uSharpening;
+      uniform vec2 uSharpenStepUv;
       uniform float uTemperature;
       uniform float uTint;
       uniform float uVignette;
@@ -828,9 +843,17 @@ class SheerGlPreviewProcessor(
       uniform vec2 uResolution;
       varying vec2 vTexCoord;
 
-      float hashSigned(vec2 p) {
-        float h = fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
-        return h * 2.0 - 1.0;
+      // MIT License, Copyright (c) 2014 David Hoskins — Hash without Sine (4djSRW)
+      vec3 hash32Signed(vec2 p) {
+        vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+        p3 += dot(p3, p3.yxz + 33.33);
+        return fract((p3.xxy + p3.yzz) * p3.zyx) * 2.0 - 1.0;
+      }
+
+      float hash12Signed(vec2 p) {
+        vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+        p3 += dot(p3, p3.yxz + 33.33);
+        return fract((p3.x + p3.y) * p3.z) * 2.0 - 1.0;
       }
 
       float computeNoiseEnvelope(float luma, float shadowBoost) {
@@ -909,9 +932,7 @@ class SheerGlPreviewProcessor(
         vec3 color = clamp(src.rgb, 0.0, 1.0);
 
         if (uSharpening > 0.0001) {
-          vec2 stepUv = (uPixelScale > 1.01)
-            ? (1.0 / max(vec2(1.0), uPixelCells))
-            : (1.0 / max(vec2(1.0), uResolution));
+          vec2 stepUv = uSharpenStepUv;
           vec3 cL = clamp(texture2D(uTexture, clamp(sampleUv - vec2(stepUv.x, 0.0), 0.0, 1.0)).rgb, 0.0, 1.0);
           vec3 cR = clamp(texture2D(uTexture, clamp(sampleUv + vec2(stepUv.x, 0.0), 0.0, 1.0)).rgb, 0.0, 1.0);
           vec3 cU = clamp(texture2D(uTexture, clamp(sampleUv - vec2(0.0, stepUv.y), 0.0, 1.0)).rgb, 0.0, 1.0);
@@ -943,8 +964,8 @@ class SheerGlPreviewProcessor(
           if (uNoiseAmount > 0.0) {
             float noiseEnv = computeNoiseEnvelope(tone, uShadowNoiseBoost);
             float guard = min(tone * 8.0, 1.0) * min((1.0 - tone) * 8.0, 1.0);
-            vec2 pixelCoord = floor(vTexCoord * uResolution);
-            tone = clamp(tone + hashSigned(pixelCoord) * uNoiseAmount * noiseEnv * guard, 0.0, 1.0);
+            vec2 pixelCoord = floor(vTexCoord * uResolution) + 0.5;
+            tone = clamp(tone + hash12Signed(pixelCoord) * uNoiseAmount * noiseEnv * guard, 0.0, 1.0);
           }
           gl_FragColor = vec4(tone, tone, tone, src.a);
           return;
@@ -979,20 +1000,20 @@ class SheerGlPreviewProcessor(
         if (uNoiseAmount > 0.0 || uChromaNoiseAmount > 0.0) {
           float luma = clamp(dot(color, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
           float guard = min(luma * 8.0, 1.0) * min((1.0 - luma) * 8.0, 1.0);
-          vec2 pixelCoord = floor(vTexCoord * uResolution);
-          float lumaNoise = 0.0;
-          if (uNoiseAmount > 0.0) {
-            float noiseEnv = computeNoiseEnvelope(luma, uShadowNoiseBoost);
-            lumaNoise = hashSigned(pixelCoord) * uNoiseAmount * noiseEnv * guard;
-          }
+          vec2 pixelCoord = floor(vTexCoord * uResolution) + 0.5;
           if (uChromaNoiseAmount > 0.0) {
+            vec3 h3 = hash32Signed(pixelCoord);
+            float lumaNoise = (uNoiseAmount > 0.0)
+              ? h3.x * uNoiseAmount * computeNoiseEnvelope(luma, uShadowNoiseBoost) * guard
+              : 0.0;
             float inv = 1.0 - luma;
             float chromaAmp = uChromaNoiseAmount * (0.28 + 0.72 * inv * inv) * guard;
-            float dR = hashSigned(pixelCoord + vec2(37.0, 17.0)) * chromaAmp;
-            float dB = hashSigned(pixelCoord + vec2(13.0, 61.0)) * chromaAmp;
+            float dR = h3.y * chromaAmp;
+            float dB = h3.z * chromaAmp;
             float dG = -0.35 * (dR + dB);
             color = clamp(color + vec3(lumaNoise + dR, lumaNoise + dG, lumaNoise + dB), 0.0, 1.0);
           } else {
+            float lumaNoise = hash12Signed(pixelCoord) * uNoiseAmount * computeNoiseEnvelope(luma, uShadowNoiseBoost) * guard;
             color = clamp(color + vec3(lumaNoise), 0.0, 1.0);
           }
         }

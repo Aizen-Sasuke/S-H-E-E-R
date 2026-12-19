@@ -663,40 +663,34 @@ class SheerCameraProfilesTest {
     if (profile.sensorNoiseAmount > 0f || profile.chromaNoiseAmount > 0f) {
       val luma = (0.2126f * curR + 0.7152f * curG + 0.0722f * curB).coerceIn(0f, 1f)
       val guard = min(luma * 8.0f, 1.0f) * min((1.0f - luma) * 8.0f, 1.0f)
-      val lumaNoise =
-        if (profile.sensorNoiseAmount > 0f) {
-          val noiseEnv = SheerToneMath.computeNoiseEnvelope(luma, profile.shadowNoiseBoost)
-          SheerToneMath.spatialHashSigned(pixelX, pixelY) *
-            profile.sensorNoiseAmount *
-            noiseEnv *
-            guard
-        } else {
-          0f
-        }
       if (profile.chromaNoiseAmount > 0f) {
+        val hash3 = FloatArray(3)
+        SheerToneMath.spatialHash3SignedInto(pixelX, pixelY, hash3)
+        val lumaNoise =
+          if (profile.sensorNoiseAmount > 0f) {
+            hash3[0] *
+              profile.sensorNoiseAmount *
+              SheerToneMath.computeNoiseEnvelope(luma, profile.shadowNoiseBoost) *
+              guard
+          } else {
+            0f
+          }
         val chromaAmp =
           profile.chromaNoiseAmount *
             SheerToneMath.computeChromaNoiseEnvelope(luma) *
             guard
-        val dR =
-          SheerToneMath.spatialHashSignedOffset(
-            pixelX,
-            pixelY,
-            SheerToneMath.CHROMA_R_OFFSET_X,
-            SheerToneMath.CHROMA_R_OFFSET_Y,
-          ) * chromaAmp
-        val dB =
-          SheerToneMath.spatialHashSignedOffset(
-            pixelX,
-            pixelY,
-            SheerToneMath.CHROMA_B_OFFSET_X,
-            SheerToneMath.CHROMA_B_OFFSET_Y,
-          ) * chromaAmp
+        val dR = hash3[1] * chromaAmp
+        val dB = hash3[2] * chromaAmp
         val dG = SheerToneMath.CHROMA_GREEN_COUNTER * (dR + dB)
         curR = (curR + lumaNoise + dR).coerceIn(0f, 1f)
         curG = (curG + lumaNoise + dG).coerceIn(0f, 1f)
         curB = (curB + lumaNoise + dB).coerceIn(0f, 1f)
       } else {
+        val lumaNoise =
+          SheerToneMath.spatialHashSigned(pixelX, pixelY) *
+            profile.sensorNoiseAmount *
+            SheerToneMath.computeNoiseEnvelope(luma, profile.shadowNoiseBoost) *
+            guard
         curR = (curR + lumaNoise).coerceIn(0f, 1f)
         curG = (curG + lumaNoise).coerceIn(0f, 1f)
         curB = (curB + lumaNoise).coerceIn(0f, 1f)
