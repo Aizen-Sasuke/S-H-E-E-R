@@ -192,7 +192,11 @@ fun SheerShutterButton(
 
   val cdShutter = stringResource(R.string.cd_shutter)
   val outerRingColor =
-    if (enabled) SheerColors.WarmIvory else SheerColors.MutedGrey.copy(alpha = 0.4f)
+    when {
+      !enabled -> SheerColors.MutedGrey.copy(alpha = 0.35f)
+      isCapturing -> SheerColors.Champagne
+      else -> SheerColors.WarmIvory.copy(alpha = 0.92f)
+    }
   val coreColor =
     when {
       !enabled -> SheerColors.Slate
@@ -203,9 +207,10 @@ fun SheerShutterButton(
   Box(
     modifier =
       modifier
-        .size(78.dp)
+        .size(80.dp)
         .clip(CircleShape)
-        .border(width = 2.5.dp, color = outerRingColor, shape = CircleShape)
+        .background(SheerColors.PrimaryGraphite.copy(alpha = 0.65f))
+        .border(width = 2.dp, color = outerRingColor, shape = CircleShape)
         .clickable(
           enabled = enabled && !isCapturing,
           interactionSource = interactionSource,
@@ -221,9 +226,10 @@ fun SheerShutterButton(
     Box(
       modifier =
         Modifier
-          .size(62.dp)
+          .size(64.dp)
           .scale(innerScale)
           .clip(CircleShape)
+          .border(width = 1.dp, color = SheerColors.DeepGraphite.copy(alpha = 0.45f), shape = CircleShape)
           .background(coreColor),
       contentAlignment = Alignment.Center,
     ) {
@@ -427,8 +433,8 @@ fun SheerMetadataOverlay(
 ) {
   Surface(
     shape = SheerTheme.radius.smallShape,
-    color = SheerColors.DeepGraphite.copy(alpha = 0.72f),
-    border = BorderStroke(1.dp, SheerColors.Slate.copy(alpha = 0.7f)),
+    color = SheerColors.DeepGraphite.copy(alpha = 0.64f),
+    border = BorderStroke(0.5.dp, SheerColors.Slate.copy(alpha = 0.6f)),
     modifier = modifier.testTag("camera_metadata_overlay"),
   ) {
     Row(

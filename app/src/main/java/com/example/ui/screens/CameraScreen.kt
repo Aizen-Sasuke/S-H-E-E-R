@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Cameraswitch
 import androidx.compose.material.icons.outlined.Collections
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -52,6 +53,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -74,11 +76,11 @@ import com.example.model.SecondaryPanel
 import com.example.model.SheerPresets
 import com.example.model.SheerSettings
 import com.example.model.TimerOption
+import com.example.ui.components.SheerCameraCarousel
 import com.example.ui.components.SheerControlButton
 import com.example.ui.components.SheerFlashSelector
 import com.example.ui.components.SheerMetadataOverlay
 import com.example.ui.components.SheerPhotoThumbnail
-import com.example.ui.components.SheerPresetSelector
 import com.example.ui.components.SheerShutterButton
 import com.example.ui.components.SheerWordmark
 import com.example.ui.theme.SheerColors
@@ -172,7 +174,7 @@ fun CameraScreen(
             Modifier
               .weight(1f)
               .fillMaxWidth()
-              .padding(horizontal = SheerTheme.spacing.screenHorizontal),
+              .padding(horizontal = SheerTheme.spacing.dp8),
           contentAlignment = Alignment.Center,
         ) {
           val isLandscape = maxWidth > maxHeight
@@ -188,9 +190,9 @@ fun CameraScreen(
           Box(
             modifier =
               viewfinderModifier
-                .clip(SheerTheme.radius.mediumShape)
+                .clip(SheerTheme.radius.smallShape)
                 .background(SheerColors.PrimaryGraphite)
-                .border(1.dp, SheerColors.Slate, SheerTheme.radius.mediumShape)
+                .border(0.75.dp, SheerColors.Slate.copy(alpha = 0.65f), SheerTheme.radius.smallShape)
                 .testTag("camera_viewfinder_container"),
             contentAlignment = Alignment.Center,
           ) {
@@ -286,32 +288,46 @@ fun CameraScreen(
           }
         }
 
-        Spacer(modifier = Modifier.height(SheerTheme.spacing.dp12))
+        Spacer(modifier = Modifier.height(SheerTheme.spacing.dp8))
 
-        SecondaryControlsBar(
-          uiState = uiState,
-          bindState = bindState,
-          onToggleSecondaryPanel = onToggleSecondaryPanel,
-          onZoomChange = onZoomChange,
-          onExposureChange = onExposureChange,
-          onTimerSelected = onTimerSelected,
-          onAspectRatioSelected = onAspectRatioSelected,
+        HorizontalDivider(
+          thickness = 0.5.dp,
+          color = SheerColors.Slate.copy(alpha = 0.65f),
         )
 
-        Spacer(modifier = Modifier.height(SheerTheme.spacing.dp12))
+        Column(
+          modifier =
+            Modifier
+              .fillMaxWidth()
+              .background(SheerColors.DeepGraphite)
+              .padding(top = SheerTheme.spacing.dp4),
+          horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+          SecondaryControlsBar(
+            uiState = uiState,
+            bindState = bindState,
+            onToggleSecondaryPanel = onToggleSecondaryPanel,
+            onZoomChange = onZoomChange,
+            onExposureChange = onExposureChange,
+            onTimerSelected = onTimerSelected,
+            onAspectRatioSelected = onAspectRatioSelected,
+          )
 
-        CameraBottomDock(
-          uiState = uiState,
-          isCameraBound = bindState is CameraBindState.Bound,
-          onSelectPreset = onSelectPreset,
-          onOpenCollection = onOpenCollection,
-          onOpenGallery = onOpenGallery,
-          onToggleLensFacing = onToggleLensFacing,
-          onShutterClick = {
-            haptics.perform(SheerHapticCue.SHUTTER_PRESS, settings.tactileHaptics)
-            onShutterClick()
-          },
-        )
+          Spacer(modifier = Modifier.height(SheerTheme.spacing.dp8))
+
+          CameraBottomDock(
+            uiState = uiState,
+            isCameraBound = bindState is CameraBindState.Bound,
+            onSelectPreset = onSelectPreset,
+            onOpenCollection = onOpenCollection,
+            onOpenGallery = onOpenGallery,
+            onToggleLensFacing = onToggleLensFacing,
+            onShutterClick = {
+              haptics.perform(SheerHapticCue.SHUTTER_PRESS, settings.tactileHaptics)
+              onShutterClick()
+            },
+          )
+        }
       }
     }
   }
@@ -331,8 +347,8 @@ private fun CameraTopBar(
       Modifier
         .fillMaxWidth()
         .padding(
-          horizontal = SheerTheme.spacing.screenHorizontal,
-          vertical = SheerTheme.spacing.dp12,
+          horizontal = SheerTheme.spacing.dp16,
+          vertical = SheerTheme.spacing.dp8,
         ),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.SpaceBetween,
@@ -702,11 +718,11 @@ private fun SecondaryToggleChip(
     onClick = onClick,
     enabled = enabled,
     shape = SheerTheme.radius.smallShape,
-    color = if (selected) SheerColors.Champagne.copy(alpha = 0.16f) else SheerColors.PrimaryGraphite,
+    color = if (selected) SheerColors.PrimaryGraphite else Color.Transparent,
     border =
       BorderStroke(
-        width = 1.dp,
-        color = if (selected) SheerColors.Champagne else SheerColors.Slate,
+        width = if (selected) 0.75.dp else 0.dp,
+        color = if (selected) SheerColors.Champagne.copy(alpha = 0.7f) else Color.Transparent,
       ),
     modifier = Modifier.minimumInteractiveComponentSize().testTag(testTag),
   ) {
@@ -715,11 +731,11 @@ private fun SecondaryToggleChip(
       style = SheerTheme.typography.metadata,
       color =
         when {
-          !enabled -> SheerColors.MutedGrey.copy(alpha = 0.5f)
+          !enabled -> SheerColors.MutedGrey.copy(alpha = 0.45f)
           selected -> SheerColors.Champagne
-          else -> SheerColors.IvoryShade
+          else -> SheerColors.IvoryShade.copy(alpha = 0.78f)
         },
-      modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+      modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
     )
   }
 }
@@ -760,19 +776,19 @@ private fun CameraBottomDock(
     modifier =
       Modifier
         .fillMaxWidth()
-        .background(SheerColors.DeepGraphite)
-        .padding(bottom = SheerTheme.spacing.dp16),
+        .widthIn(max = 600.dp)
+        .padding(bottom = SheerTheme.spacing.dp12),
     horizontalAlignment = Alignment.CenterHorizontally,
   ) {
     Row(
       modifier =
         Modifier
           .fillMaxWidth()
-          .padding(horizontal = SheerTheme.spacing.screenHorizontal),
+          .padding(horizontal = SheerTheme.spacing.dp12),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(SheerTheme.spacing.dp8),
     ) {
-      SheerPresetSelector(
+      SheerCameraCarousel(
         presets = SheerPresets.all,
         selectedPresetId = uiState.selectedPresetId,
         onPresetSelected = onSelectPreset,
@@ -783,17 +799,18 @@ private fun CameraBottomDock(
         onClick = onOpenCollection,
         contentDescription = stringResource(R.string.cd_collection),
         icon = Icons.Outlined.Collections,
+        circular = true,
         testTag = "open_collection_button",
       )
     }
 
-    Spacer(modifier = Modifier.height(SheerTheme.spacing.dp16))
+    Spacer(modifier = Modifier.height(SheerTheme.spacing.dp12))
 
     Row(
       modifier =
         Modifier
           .fillMaxWidth()
-          .widthIn(max = 480.dp)
+          .widthIn(max = 420.dp)
           .padding(horizontal = SheerTheme.spacing.dp32),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.SpaceBetween,
