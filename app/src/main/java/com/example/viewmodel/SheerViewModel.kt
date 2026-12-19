@@ -15,6 +15,8 @@ import com.example.model.AspectRatioOption
 import com.example.model.CameraLensFacing
 import com.example.model.CameraPreset
 import com.example.model.FlashMode
+import com.example.model.PhotoComparisonVersion
+import com.example.model.PhotoViewerUiState
 import com.example.model.SecondaryPanel
 import com.example.model.SheerPhoto
 import com.example.model.SheerPresets
@@ -54,6 +56,7 @@ data class SheerUiState(
   val selectedPhotoIds: Set<Long> = emptySet(),
   val isBulkDeleting: Boolean = false,
   val galleryNotice: String? = null,
+  val viewerState: PhotoViewerUiState = PhotoViewerUiState(),
 ) {
   val selectedPreset: CameraPreset
     get() = SheerPresets.findById(selectedPresetId)
@@ -97,6 +100,7 @@ class SheerViewModel internal constructor(
 
   private var timerJob: Job? = null
   private var profileLoadJob: Job? = null
+  private var viewerLoadJob: Job? = null
 
   init {
     viewModelScope.launch {
@@ -400,16 +404,113 @@ class SheerViewModel internal constructor(
     }
   }
 
+  fun loadViewerPhoto(photo: SheerPhoto?) {
+    viewerLoadJob?.cancel()
+    if (photo == null) {
+      _uiState.update { it.copy(viewerState = PhotoViewerUiState()) }
+      return
+    }
+    val targetId = photo.id
+    _uiState.update {
+      it.copy(
+        viewerState =
+          PhotoViewerUiState(
+            photoId = targetId,
+            isLoadingInfo = true,
+            captureInfo = null,
+            selectedVersion = PhotoComparisonVersion.SHEER,
+            originalLoadFailed = false,
+          ),
+      )
+    }
+    viewerLoadJob =
+      viewModelScope.launch {
+        val info = galleryRepository.loadPhotoCaptureInfo(photo)
+        _uiState.update { state ->
+          if (state.viewerState.photoId != targetId) {
+            state
+          } else {
+            state.copy(
+              viewerState =
+                state.viewerState.copy(
+                  isLoadingInfo = false,
+                  captureInfo = info,
+                  selectedVersion = PhotoComparisonVersion.SHEER,
+                  originalLoadFailed = false,
+                ),
+            )
+          }
+        }
+      }
+  }
+
+  fun selectViewerVersion(version: PhotoComparisonVersion) {
+    _uiState.update { state ->
+      val viewer = state.viewerState
+      if (version == PhotoComparisonVersion.ORIGINAL) {
+        val info = viewer.captureInfo
+        if (info == null || !info.hasOriginalBackup || info.originalBackupUri == null) {
+          return@update state
+        }
+      }
+      state.copy(
+        viewerState =
+          viewer.copy(
+            selectedVersion = version,
+            originalLoadFailed = false,
+          ),
+      )
+    }
+  }
+
+  fun onOriginalImageLoadFailed(photoId: Long) {
+    _uiState.update { state ->
+      val viewer = state.viewerState
+      if (viewer.photoId != photoId) {
+        return@update state
+      }
+      val updatedInfo =
+        viewer.captureInfo?.copy(
+          hasOriginalBackup = false,
+          originalBackupUri = null,
+        )
+      state.copy(
+        viewerState =
+          viewer.copy(
+            captureInfo = updatedInfo,
+            selectedVersion = PhotoComparisonVersion.SHEER,
+            originalLoadFailed = true,
+          ),
+      )
+    }
+  }
+
+  fun clearViewerComparisonNotice() {
+    _uiState.update { state ->
+      state.copy(viewerState = state.viewerState.copy(originalLoadFailed = false))
+    }
+  }
+
+  fun clearViewerState() {
+    viewerLoadJob?.cancel()
+    viewerLoadJob = null
+    _uiState.update { it.copy(viewerState = PhotoViewerUiState()) }
+  }
+
   fun deletePhoto(photo: SheerPhoto, onDeleted: () -> Unit = {}) {
     viewModelScope.launch {
       val removed = galleryRepository.deletePhoto(photo)
       if (removed) {
         settingsRepository.removeFavoritePhotos(listOf(photo.uri.toString()))
         _uiState.update { state ->
+          val nextViewer =
+            if (state.viewerState.photoId == photo.id) PhotoViewerUiState()
+            else state.viewerState
           state.copy(
             photos = state.photos.filterNot { it.id == photo.id },
             selectedPhotoIds = state.selectedPhotoIds - photo.id,
             galleryNotice = null,
+            viewerState = nextViewer,
           )
         }
         onDeleted()
@@ -502,6 +603,7 @@ class SheerViewModel internal constructor(
     super.onCleared()
     timerJob?.cancel()
     profileLoadJob?.cancel()
+    viewerLoadJob?.cancel()
     cameraController.unbind()
   }
 }

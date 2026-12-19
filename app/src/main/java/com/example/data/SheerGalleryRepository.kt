@@ -15,7 +15,9 @@ import com.example.camera.SheerImageProcessor
 import com.example.imaging.ImagingProfileSpec
 import com.example.imaging.SheerImagingProfiles
 import com.example.model.AspectRatioOption
+import com.example.model.PhotoCaptureInfo
 import com.example.model.SheerPhoto
+import com.example.model.SheerPhotoMetadataFormatter
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -62,6 +64,87 @@ open class SheerGalleryRepository internal constructor(
   fun originalCaptureFileFor(displayName: String): File {
     val baseName = displayName.substringBeforeLast('.')
     return File(originalsDir, "$baseName.jpg")
+  }
+
+  open suspend fun findReadableOriginalBackup(photo: SheerPhoto): File? =
+    withContext(Dispatchers.IO) {
+      resolveReadableOriginalBackup(photo)
+    }
+
+  open suspend fun loadPhotoCaptureInfo(photo: SheerPhoto): PhotoCaptureInfo =
+    withContext(Dispatchers.IO) {
+      val readableBackup = resolveReadableOriginalBackup(photo)
+      val exifDetails = readPhotoExifDetails(photo.uri)
+      val resolvedProfile =
+        SheerPhotoMetadataFormatter.resolveProfileDisplayName(
+          profileCode = photo.profileCode,
+          imageDescription = exifDetails.imageDescription,
+        )
+      val resolvedDateSeconds =
+        photo.dateAddedSeconds.takeIf { it > 0L }
+          ?: SheerPhotoMetadataFormatter.parseExifDateTimeSeconds(exifDetails.dateTimeRaw)
+      val width = photo.width.coerceAtLeast(0)
+      val height = photo.height.coerceAtLeast(0)
+      val sizeBytes = photo.sizeBytes.coerceAtLeast(0L)
+
+      PhotoCaptureInfo(
+        photoId = photo.id,
+        profileName = resolvedProfile,
+        dateTakenSeconds = resolvedDateSeconds,
+        width = width,
+        height = height,
+        aspectRatioLabel = SheerPhotoMetadataFormatter.formatAspectRatio(width, height),
+        sizeBytes = sizeBytes,
+        hasOriginalBackup = readableBackup != null,
+        originalBackupUri = readableBackup?.let { Uri.fromFile(it) },
+      )
+    }
+
+  private fun resolveReadableOriginalBackup(photo: SheerPhoto): File? {
+    return runCatching {
+        val candidate = originalCaptureFileFor(photo.displayName).canonicalFile
+        val expectedDir = originalsDir.canonicalFile
+        if (candidate.parentFile != expectedDir) return@runCatching null
+        if (!candidate.isFile || !candidate.canRead() || candidate.length() < 3L) {
+          return@runCatching null
+        }
+        val header = ByteArray(3)
+        val bytesRead = candidate.inputStream().use { it.read(header) }
+        val isJpegHeader =
+          bytesRead == 3 &&
+            (header[0].toInt() and 0xFF) == 0xFF &&
+            (header[1].toInt() and 0xFF) == 0xD8 &&
+            (header[2].toInt() and 0xFF) == 0xFF
+        if (!isJpegHeader) return@runCatching null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(candidate.absolutePath, bounds)
+        if (bounds.outWidth > 0 && bounds.outHeight > 0) candidate else null
+      }
+      .getOrNull()
+  }
+
+  private data class ExifSummary(
+    val imageDescription: String? = null,
+    val dateTimeRaw: String? = null,
+  )
+
+  private fun readPhotoExifDetails(uri: Uri): ExifSummary {
+    return runCatching {
+        val exif =
+          if (uri.scheme == "file") {
+            val path = uri.path ?: return@runCatching ExifSummary()
+            ExifInterface(path)
+          } else {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+              ExifInterface(stream)
+            } ?: return@runCatching ExifSummary()
+          }
+        ExifSummary(
+          imageDescription = exif.getAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION),
+          dateTimeRaw = exif.getAttribute(ExifInterface.TAG_DATETIME),
+        )
+      }
+      .getOrDefault(ExifSummary())
   }
 
   suspend fun finalizeCapturedPhoto(

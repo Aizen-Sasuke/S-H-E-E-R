@@ -9,7 +9,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
@@ -135,6 +138,24 @@ fun SheerApp(sheerViewModel: SheerViewModel = viewModel()) {
       val photoId = backStackEntry.arguments?.getLong("photoId")
       val photo = uiState.photos.firstOrNull { it.id == photoId }
       val isFavorite = photo != null && photo.uri.toString() in uiState.favoritePhotoUris
+      val viewerState = uiState.viewerState
+
+      LaunchedEffect(photo?.id) {
+        sheerViewModel.loadViewerPhoto(photo)
+      }
+      DisposableEffect(Unit) {
+        onDispose {
+          sheerViewModel.clearViewerState()
+        }
+      }
+
+      val comparisonError =
+        if (viewerState.originalLoadFailed) {
+          stringResource(R.string.viewer_original_load_error)
+        } else {
+          null
+        }
+
       PhotoViewerScreen(
         photo = photo,
         ivorySurface = settings.ivoryGallerySurface,
@@ -142,6 +163,12 @@ fun SheerApp(sheerViewModel: SheerViewModel = viewModel()) {
         onToggleFavorite = sheerViewModel::toggleFavorite,
         errorMessage = uiState.galleryNotice,
         onDismissError = sheerViewModel::clearGalleryNotice,
+        captureInfo = viewerState.captureInfo,
+        selectedVersion = viewerState.selectedVersion,
+        onSelectVersion = sheerViewModel::selectViewerVersion,
+        onOriginalLoadFailed = sheerViewModel::onOriginalImageLoadFailed,
+        comparisonErrorMessage = comparisonError,
+        onDismissComparisonError = sheerViewModel::clearViewerComparisonNotice,
         onDeletePhoto = { target ->
           sheerViewModel.deletePhoto(target) {
             navController.popBackStack()
@@ -149,6 +176,7 @@ fun SheerApp(sheerViewModel: SheerViewModel = viewModel()) {
         },
         onNavigateBack = {
           sheerViewModel.clearGalleryNotice()
+          sheerViewModel.clearViewerState()
           navController.popBackStack()
         },
       )
