@@ -15,7 +15,10 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,6 +42,7 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.SheerPhoto
 import com.example.ui.components.SheerConfirmationDialog
+import com.example.ui.theme.SheerColors
 import com.example.ui.theme.SheerTheme
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -51,6 +55,10 @@ fun PhotoViewerScreen(
   onDeletePhoto: (SheerPhoto) -> Unit,
   onNavigateBack: () -> Unit,
   modifier: Modifier = Modifier,
+  isFavorite: Boolean = false,
+  onToggleFavorite: (SheerPhoto) -> Unit = {},
+  errorMessage: String? = null,
+  onDismissError: () -> Unit = {},
 ) {
   val context = LocalContext.current
   var showDeleteDialog by remember { mutableStateOf(false) }
@@ -98,6 +106,25 @@ fun PhotoViewerScreen(
 
           if (photo != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+              IconButton(
+                onClick = { onToggleFavorite(photo) },
+                modifier = Modifier.testTag("viewer_favorite_button"),
+              ) {
+                Icon(
+                  imageVector =
+                    if (isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                  contentDescription =
+                    stringResource(
+                      if (isFavorite) R.string.cd_unfavorite_photo else R.string.cd_favorite_photo,
+                    ),
+                  tint =
+                    if (isFavorite) {
+                      if (ivorySurface) SheerColors.PrimaryGraphite else SheerColors.Champagne
+                    } else {
+                      SheerTheme.palette.onSurface
+                    },
+                )
+              }
               IconButton(
                 onClick = {
                   val shareIntent =
@@ -153,6 +180,45 @@ fun PhotoViewerScreen(
             contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize().testTag("viewer_image"),
           )
+        }
+
+        if (errorMessage != null) {
+          Surface(
+            color = SheerTheme.palette.surfaceElevated,
+            border = BorderStroke(0.5.dp, SheerTheme.palette.border),
+            shape = SheerTheme.radius.smallShape,
+            modifier =
+              Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .testTag("viewer_error_banner"),
+          ) {
+            Row(
+              modifier =
+                Modifier
+                  .fillMaxWidth()
+                  .padding(start = SheerTheme.spacing.dp12, end = SheerTheme.spacing.dp4),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Text(
+                text = errorMessage,
+                style = SheerTheme.typography.body,
+                color = SheerTheme.palette.onSurface,
+                modifier = Modifier.weight(1f).padding(vertical = SheerTheme.spacing.dp12),
+              )
+              IconButton(
+                onClick = onDismissError,
+                modifier = Modifier.testTag("viewer_dismiss_error_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.Close,
+                  contentDescription = stringResource(R.string.cd_dismiss_notice),
+                  tint = SheerTheme.palette.onSurfaceSecondary,
+                )
+              }
+            }
+          }
         }
       }
     }

@@ -24,12 +24,26 @@ import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+data class BulkDeleteResult(
+  val deletedPhotos: List<SheerPhoto>,
+  val failedPhotos: List<SheerPhoto>,
+) {
+  val deletedCount: Int
+    get() = deletedPhotos.size
+
+  val failedCount: Int
+    get() = failedPhotos.size
+
+  val allSucceeded: Boolean
+    get() = failedPhotos.isEmpty()
+}
+
 /**
  * Queries and stores SHEER-captured photographs without requesting broad storage permissions.
  * Preserves aspect ratio, applies imaging profiles, retains profile identity,
  * and stores app-private originals for processed frames.
  */
-class SheerGalleryRepository internal constructor(
+open class SheerGalleryRepository internal constructor(
   private val context: Context,
   private val imageDecoder: JpegImageDecoder,
 ) {
@@ -154,6 +168,7 @@ class SheerGalleryRepository internal constructor(
         put(MediaStore.MediaColumns.DISPLAY_NAME, "$displayName.jpg")
         put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
         put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/SHEER")
+        put(MediaStore.Images.Media.DATE_TAKEN, dateAddedSeconds * 1000L)
         if (width > 0 && height > 0) {
           put(MediaStore.MediaColumns.WIDTH, width)
           put(MediaStore.MediaColumns.HEIGHT, height)
@@ -232,32 +247,116 @@ class SheerGalleryRepository internal constructor(
     }
   }
 
-  suspend fun loadSheerPhotos(): List<SheerPhoto> =
+  open suspend fun loadSheerPhotos(): List<SheerPhoto> =
     withContext(Dispatchers.IO) {
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        queryMediaStorePhotos()
-      } else {
-        queryLegacyFiles()
-      }
+      val photos =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+          queryMediaStorePhotos()
+        } else {
+          queryLegacyFiles()
+        }
+      photos.sortedWith(
+        compareByDescending<SheerPhoto> { it.dateAddedSeconds }
+          .thenByDescending { it.id },
+      )
     }
 
-  suspend fun deletePhoto(photo: SheerPhoto): Boolean =
+  open suspend fun deletePhoto(photo: SheerPhoto): Boolean =
     withContext(Dispatchers.IO) {
-      runCatching {
-          val deleted =
-            if (photo.uri.scheme == "file") {
-              val path = photo.uri.path ?: return@runCatching false
-              File(path).delete()
-            } else {
-              context.contentResolver.delete(photo.uri, null, null) > 0
-            }
-          if (deleted) {
-            originalCaptureFileFor(photo.displayName).delete()
-          }
-          deleted
-        }
-        .getOrDefault(false)
+      deletePhotoInternal(photo)
     }
+
+  open suspend fun deletePhotos(photos: List<SheerPhoto>): BulkDeleteResult =
+    withContext(Dispatchers.IO) {
+      if (photos.isEmpty()) {
+        return@withContext BulkDeleteResult(deletedPhotos = emptyList(), failedPhotos = emptyList())
+      }
+      val deleted = mutableListOf<SheerPhoto>()
+      val failed = mutableListOf<SheerPhoto>()
+      for (photo in photos) {
+        if (deletePhotoInternal(photo)) {
+          deleted.add(photo)
+        } else {
+          failed.add(photo)
+        }
+      }
+      BulkDeleteResult(deletedPhotos = deleted, failedPhotos = failed)
+    }
+
+  private fun deletePhotoInternal(photo: SheerPhoto): Boolean =
+    runCatching {
+        if (!isWithinSheerCollection(photo)) {
+          return@runCatching false
+        }
+        val deleted =
+          if (photo.uri.scheme == "file") {
+            val path = photo.uri.path ?: return@runCatching false
+            File(path).canonicalFile.delete()
+          } else {
+            context.contentResolver.delete(photo.uri, null, null) > 0
+          }
+        if (deleted) {
+          runCatching { originalCaptureFileFor(photo.displayName).delete() }
+        }
+        deleted
+      }
+      .getOrDefault(false)
+
+  internal fun isWithinSheerCollection(photo: SheerPhoto): Boolean {
+    return when (photo.uri.scheme) {
+      "file" -> {
+        val path = photo.uri.path ?: return false
+        val target = runCatching { File(path).canonicalFile }.getOrNull() ?: return false
+        val sheerDir = runCatching { legacyPhotosDir.canonicalFile }.getOrNull() ?: return false
+        target.parentFile == sheerDir && target.isFile
+      }
+      "content" -> {
+        val authority = photo.uri.authority ?: return false
+        val expectedPathPrefix =
+          MediaStore.Images.Media.EXTERNAL_CONTENT_URI.path ?: "/external/images/media"
+        val uriPath = photo.uri.path ?: return false
+        if (authority != MediaStore.AUTHORITY || !uriPath.startsWith(expectedPathPrefix)) {
+          return false
+        }
+        val projection =
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            arrayOf(
+              MediaStore.MediaColumns.DISPLAY_NAME,
+              MediaStore.Images.Media.RELATIVE_PATH,
+            )
+          } else {
+            arrayOf(MediaStore.MediaColumns.DISPLAY_NAME)
+          }
+        val cursor =
+          runCatching {
+              context.contentResolver.query(photo.uri, projection, null, null, null)
+            }
+            .getOrNull()
+        if (cursor == null) {
+          return photo.displayName.startsWith("SHEER_", ignoreCase = true)
+        }
+        cursor.use { c ->
+          if (!c.moveToFirst()) {
+            return false
+          }
+          val nameIndex = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+          val storedName = if (nameIndex >= 0) c.getString(nameIndex) else null
+          val pathIndex =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+              c.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
+            } else {
+              -1
+            }
+          val relativePath = if (pathIndex >= 0) c.getString(pathIndex) else null
+          val matchesPath = relativePath?.contains("SHEER", ignoreCase = true) == true
+          val matchesName =
+            (storedName ?: photo.displayName).startsWith("SHEER_", ignoreCase = true)
+          matchesPath || matchesName
+        }
+      }
+      else -> false
+    }
+  }
 
   private fun queryMediaStorePhotos(): List<SheerPhoto> {
     val photos = mutableListOf<SheerPhoto>()
@@ -266,6 +365,7 @@ class SheerGalleryRepository internal constructor(
         MediaStore.Images.Media._ID,
         MediaStore.Images.Media.DISPLAY_NAME,
         MediaStore.Images.Media.DATE_ADDED,
+        MediaStore.Images.Media.DATE_TAKEN,
         MediaStore.Images.Media.WIDTH,
         MediaStore.Images.Media.HEIGHT,
         MediaStore.Images.Media.SIZE,
@@ -273,7 +373,7 @@ class SheerGalleryRepository internal constructor(
       )
     val selection = "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?"
     val selectionArgs = arrayOf("%Pictures/SHEER%")
-    val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
+    val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC, ${MediaStore.Images.Media._ID} DESC"
 
     runCatching {
       context.contentResolver
@@ -288,6 +388,7 @@ class SheerGalleryRepository internal constructor(
           val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
           val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
           val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
+          val dateTakenCol = cursor.getColumnIndex(MediaStore.Images.Media.DATE_TAKEN)
           val widthCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.WIDTH)
           val heightCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.HEIGHT)
           val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
@@ -301,6 +402,15 @@ class SheerGalleryRepository internal constructor(
             var width = cursor.getInt(widthCol)
             var height = cursor.getInt(heightCol)
             val orientationDeg = if (orientCol >= 0) cursor.getInt(orientCol) else 0
+
+            val rawDateAdded = cursor.getLong(dateCol)
+            val rawDateTaken = if (dateTakenCol >= 0) cursor.getLong(dateTakenCol) else 0L
+            val resolvedDateSeconds =
+              when {
+                rawDateAdded > 0L -> rawDateAdded
+                rawDateTaken > 0L -> rawDateTaken / 1000L
+                else -> 0L
+              }
 
             if (width <= 0 || height <= 0) {
               val inspected = inspectUriDimensions(contentUri)
@@ -320,7 +430,7 @@ class SheerGalleryRepository internal constructor(
                 id = id,
                 uri = contentUri,
                 displayName = name,
-                dateAddedSeconds = cursor.getLong(dateCol),
+                dateAddedSeconds = resolvedDateSeconds,
                 width = width,
                 height = height,
                 sizeBytes = cursor.getLong(sizeCol),

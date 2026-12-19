@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.AspectRatioOption
 import com.example.model.SheerPresets
@@ -15,7 +16,11 @@ import kotlinx.coroutines.flow.map
 
 private val Context.sheerDataStore: DataStore<Preferences> by preferencesDataStore(name = "sheer_prefs")
 
-class SheerSettingsRepository(private val context: Context) {
+class SheerSettingsRepository internal constructor(
+  private val dataStore: DataStore<Preferences>,
+) {
+
+  constructor(context: Context) : this(context.applicationContext.sheerDataStore)
 
   private object Keys {
     val SHOW_GRID = booleanPreferencesKey("show_grid")
@@ -24,10 +29,11 @@ class SheerSettingsRepository(private val context: Context) {
     val DEFAULT_ASPECT = stringPreferencesKey("default_aspect_ratio")
     val IVORY_GALLERY = booleanPreferencesKey("ivory_gallery_surface")
     val SELECTED_PRESET_ID = stringPreferencesKey("selected_preset_id")
+    val FAVORITE_PHOTO_URIS = stringSetPreferencesKey("favorite_photo_uris")
   }
 
   val settingsFlow: Flow<SheerSettings> =
-    context.sheerDataStore.data.map { prefs ->
+    dataStore.data.map { prefs ->
       val ratioName = prefs[Keys.DEFAULT_ASPECT] ?: AspectRatioOption.RATIO_4_3.name
       val aspectRatio =
         AspectRatioOption.entries.firstOrNull { it.name == ratioName }
@@ -43,31 +49,65 @@ class SheerSettingsRepository(private val context: Context) {
     }
 
   val selectedPresetIdFlow: Flow<String> =
-    context.sheerDataStore.data.map { prefs ->
+    dataStore.data.map { prefs ->
       SheerPresets.normalizePresetId(prefs[Keys.SELECTED_PRESET_ID])
     }
 
+  val favoritePhotoUrisFlow: Flow<Set<String>> =
+    dataStore.data.map { prefs ->
+      prefs[Keys.FAVORITE_PHOTO_URIS] ?: emptySet()
+    }
+
   suspend fun updateShowGrid(enabled: Boolean) {
-    context.sheerDataStore.edit { it[Keys.SHOW_GRID] = enabled }
+    dataStore.edit { it[Keys.SHOW_GRID] = enabled }
   }
 
   suspend fun updateTactileHaptics(enabled: Boolean) {
-    context.sheerDataStore.edit { it[Keys.TACTILE_HAPTICS] = enabled }
+    dataStore.edit { it[Keys.TACTILE_HAPTICS] = enabled }
   }
 
   suspend fun updateShutterBlink(enabled: Boolean) {
-    context.sheerDataStore.edit { it[Keys.SHUTTER_BLINK] = enabled }
+    dataStore.edit { it[Keys.SHUTTER_BLINK] = enabled }
   }
 
   suspend fun updateDefaultAspectRatio(option: AspectRatioOption) {
-    context.sheerDataStore.edit { it[Keys.DEFAULT_ASPECT] = option.name }
+    dataStore.edit { it[Keys.DEFAULT_ASPECT] = option.name }
   }
 
   suspend fun updateIvoryGallerySurface(enabled: Boolean) {
-    context.sheerDataStore.edit { it[Keys.IVORY_GALLERY] = enabled }
+    dataStore.edit { it[Keys.IVORY_GALLERY] = enabled }
   }
 
   suspend fun updateSelectedPresetId(presetId: String) {
-    context.sheerDataStore.edit { it[Keys.SELECTED_PRESET_ID] = presetId }
+    dataStore.edit { it[Keys.SELECTED_PRESET_ID] = presetId }
+  }
+
+  suspend fun toggleFavoritePhoto(photoUri: String): Boolean {
+    var nowFavorite = false
+    dataStore.edit { prefs ->
+      val updated = prefs[Keys.FAVORITE_PHOTO_URIS]?.toMutableSet() ?: mutableSetOf()
+      nowFavorite =
+        if (updated.contains(photoUri)) {
+          updated.remove(photoUri)
+          false
+        } else {
+          updated.add(photoUri)
+          true
+        }
+      prefs[Keys.FAVORITE_PHOTO_URIS] = updated
+    }
+    return nowFavorite
+  }
+
+  suspend fun removeFavoritePhotos(photoUris: Iterable<String>) {
+    val toRemove = photoUris.toSet()
+    if (toRemove.isEmpty()) return
+    dataStore.edit { prefs ->
+      val current = prefs[Keys.FAVORITE_PHOTO_URIS] ?: return@edit
+      val updated = current - toRemove
+      if (updated.size != current.size) {
+        prefs[Keys.FAVORITE_PHOTO_URIS] = updated
+      }
+    }
   }
 }

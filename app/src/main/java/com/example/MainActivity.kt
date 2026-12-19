@@ -106,10 +106,25 @@ fun SheerApp(sheerViewModel: SheerViewModel = viewModel()) {
         photos = uiState.photos,
         isLoading = uiState.isGalleryLoading,
         ivorySurface = settings.ivoryGallerySurface,
+        favoritePhotoUris = uiState.favoritePhotoUris,
+        selectedPhotoIds = uiState.selectedPhotoIds,
+        isBulkDeleting = uiState.isBulkDeleting,
+        galleryNotice = uiState.galleryNotice,
         onPhotoClick = { photo ->
+          sheerViewModel.clearGalleryNotice()
           navController.navigate(SheerRoutes.viewerRoute(photo.id))
         },
-        onNavigateBack = { navController.popBackStack() },
+        onPhotoLongClick = sheerViewModel::enterSelectionMode,
+        onTogglePhotoSelection = sheerViewModel::togglePhotoSelection,
+        onSelectAll = sheerViewModel::selectAllPhotos,
+        onClearSelection = sheerViewModel::clearPhotoSelection,
+        onBulkDeleteConfirm = sheerViewModel::deleteSelectedPhotos,
+        onDismissNotice = sheerViewModel::clearGalleryNotice,
+        onNavigateBack = {
+          sheerViewModel.clearPhotoSelection()
+          sheerViewModel.clearGalleryNotice()
+          navController.popBackStack()
+        },
       )
     }
 
@@ -119,15 +134,23 @@ fun SheerApp(sheerViewModel: SheerViewModel = viewModel()) {
     ) { backStackEntry ->
       val photoId = backStackEntry.arguments?.getLong("photoId")
       val photo = uiState.photos.firstOrNull { it.id == photoId }
+      val isFavorite = photo != null && photo.uri.toString() in uiState.favoritePhotoUris
       PhotoViewerScreen(
         photo = photo,
         ivorySurface = settings.ivoryGallerySurface,
+        isFavorite = isFavorite,
+        onToggleFavorite = sheerViewModel::toggleFavorite,
+        errorMessage = uiState.galleryNotice,
+        onDismissError = sheerViewModel::clearGalleryNotice,
         onDeletePhoto = { target ->
           sheerViewModel.deletePhoto(target) {
             navController.popBackStack()
           }
         },
-        onNavigateBack = { navController.popBackStack() },
+        onNavigateBack = {
+          sheerViewModel.clearGalleryNotice()
+          navController.popBackStack()
+        },
       )
     }
 

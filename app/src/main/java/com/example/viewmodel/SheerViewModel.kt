@@ -50,12 +50,19 @@ data class SheerUiState(
   val statusMessage: String? = null,
   val photos: List<SheerPhoto> = emptyList(),
   val isGalleryLoading: Boolean = false,
+  val favoritePhotoUris: Set<String> = emptySet(),
+  val selectedPhotoIds: Set<Long> = emptySet(),
+  val isBulkDeleting: Boolean = false,
+  val galleryNotice: String? = null,
 ) {
   val selectedPreset: CameraPreset
     get() = SheerPresets.findById(selectedPresetId)
 
   val latestPhotoUri: Uri?
     get() = photos.firstOrNull()?.uri
+
+  val isSelectionMode: Boolean
+    get() = selectedPhotoIds.isNotEmpty()
 }
 
 class SheerViewModel internal constructor(
@@ -92,6 +99,11 @@ class SheerViewModel internal constructor(
   private var profileLoadJob: Job? = null
 
   init {
+    viewModelScope.launch {
+      settingsRepository.favoritePhotoUrisFlow.collect { favorites ->
+        _uiState.update { it.copy(favoritePhotoUris = favorites) }
+      }
+    }
     viewModelScope.launch {
       val initialSettings = settingsRepository.settingsFlow.first()
       val initialPreset = settingsRepository.selectedPresetIdFlow.first()
@@ -332,11 +344,59 @@ class SheerViewModel internal constructor(
     _uiState.update { it.copy(statusMessage = null) }
   }
 
+  fun clearGalleryNotice() {
+    _uiState.update { it.copy(galleryNotice = null) }
+  }
+
+  fun toggleFavorite(photo: SheerPhoto) {
+    viewModelScope.launch {
+      settingsRepository.toggleFavoritePhoto(photo.uri.toString())
+    }
+  }
+
+  fun enterSelectionMode(photo: SheerPhoto) {
+    _uiState.update { state ->
+      state.copy(
+        selectedPhotoIds = state.selectedPhotoIds + photo.id,
+        galleryNotice = null,
+      )
+    }
+  }
+
+  fun togglePhotoSelection(photo: SheerPhoto) {
+    _uiState.update { state ->
+      val updated =
+        if (photo.id in state.selectedPhotoIds) {
+          state.selectedPhotoIds - photo.id
+        } else {
+          state.selectedPhotoIds + photo.id
+        }
+      state.copy(selectedPhotoIds = updated)
+    }
+  }
+
+  fun selectAllPhotos() {
+    _uiState.update { state ->
+      state.copy(selectedPhotoIds = state.photos.map { it.id }.toSet())
+    }
+  }
+
+  fun clearPhotoSelection() {
+    _uiState.update { it.copy(selectedPhotoIds = emptySet()) }
+  }
+
   fun refreshGallery() {
     viewModelScope.launch {
       _uiState.update { it.copy(isGalleryLoading = true) }
       val loaded = galleryRepository.loadSheerPhotos()
-      _uiState.update { it.copy(photos = loaded, isGalleryLoading = false) }
+      _uiState.update { state ->
+        val validIds = loaded.map { it.id }.toSet()
+        state.copy(
+          photos = loaded,
+          selectedPhotoIds = state.selectedPhotoIds.intersect(validIds),
+          isGalleryLoading = false,
+        )
+      }
     }
   }
 
@@ -344,10 +404,73 @@ class SheerViewModel internal constructor(
     viewModelScope.launch {
       val removed = galleryRepository.deletePhoto(photo)
       if (removed) {
+        settingsRepository.removeFavoritePhotos(listOf(photo.uri.toString()))
         _uiState.update { state ->
-          state.copy(photos = state.photos.filterNot { it.id == photo.id })
+          state.copy(
+            photos = state.photos.filterNot { it.id == photo.id },
+            selectedPhotoIds = state.selectedPhotoIds - photo.id,
+            galleryNotice = null,
+          )
         }
         onDeleted()
+      } else {
+        _uiState.update {
+          it.copy(
+            galleryNotice =
+              "Could not delete ${photo.displayName}. The frame remains in your gallery.",
+          )
+        }
+      }
+    }
+  }
+
+  fun deleteSelectedPhotos() {
+    val snapshot = _uiState.value
+    if (snapshot.isBulkDeleting) return
+    val selectedIds = snapshot.selectedPhotoIds
+    if (selectedIds.isEmpty()) return
+    val targets = snapshot.photos.filter { it.id in selectedIds }
+    if (targets.isEmpty()) {
+      clearPhotoSelection()
+      return
+    }
+
+    _uiState.update { it.copy(isBulkDeleting = true, galleryNotice = null) }
+    viewModelScope.launch {
+      val result = galleryRepository.deletePhotos(targets)
+      val deletedIds = result.deletedPhotos.map { it.id }.toSet()
+      val deletedUris = result.deletedPhotos.map { it.uri.toString() }
+      if (deletedUris.isNotEmpty()) {
+        settingsRepository.removeFavoritePhotos(deletedUris)
+      }
+
+      val notice =
+        when {
+          result.allSucceeded -> {
+            val count = result.deletedCount
+            if (count == 1) "Deleted 1 frame" else "Deleted $count frames"
+          }
+          result.deletedCount == 0 -> {
+            val count = result.failedCount
+            val label = if (count == 1) "1 frame" else "$count frames"
+            "Could not delete $label. No frames were removed."
+          }
+          else -> {
+            val deletedLabel =
+              if (result.deletedCount == 1) "1 frame" else "${result.deletedCount} frames"
+            val failedLabel =
+              if (result.failedCount == 1) "1 frame" else "${result.failedCount} frames"
+            "Deleted $deletedLabel; $failedLabel could not be deleted and remain in your gallery."
+          }
+        }
+
+      _uiState.update { state ->
+        state.copy(
+          photos = state.photos.filterNot { it.id in deletedIds },
+          selectedPhotoIds = emptySet(),
+          isBulkDeleting = false,
+          galleryNotice = notice,
+        )
       }
     }
   }

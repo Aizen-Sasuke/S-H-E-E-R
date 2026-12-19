@@ -141,3 +141,94 @@ data class SheerSettings(
   val defaultAspectRatio: AspectRatioOption = AspectRatioOption.RATIO_4_3,
   val ivoryGallerySurface: Boolean = true,
 )
+
+data class GalleryDateSection(
+  val key: String,
+  val title: String,
+  val photos: List<SheerPhoto>,
+)
+
+object SheerGalleryGrouper {
+  fun groupByDate(
+    photos: List<SheerPhoto>,
+    todayLabel: String = "Today",
+    yesterdayLabel: String = "Yesterday",
+    nowMillis: Long = System.currentTimeMillis(),
+    timeZone: java.util.TimeZone = java.util.TimeZone.getDefault(),
+    locale: java.util.Locale = java.util.Locale.getDefault(),
+  ): List<GalleryDateSection> {
+    if (photos.isEmpty()) return emptyList()
+
+    val sortedPhotos =
+      photos.sortedWith(
+        compareByDescending<SheerPhoto> { it.dateAddedSeconds }
+          .thenByDescending { it.id },
+      )
+
+    val todayCalendar =
+      java.util.Calendar.getInstance(timeZone, locale).apply {
+        timeInMillis = nowMillis
+        set(java.util.Calendar.HOUR_OF_DAY, 0)
+        set(java.util.Calendar.MINUTE, 0)
+        set(java.util.Calendar.SECOND, 0)
+        set(java.util.Calendar.MILLISECOND, 0)
+      }
+    val todayYear = todayCalendar.get(java.util.Calendar.YEAR)
+    val todayDayOfYear = todayCalendar.get(java.util.Calendar.DAY_OF_YEAR)
+
+    val yesterdayCalendar =
+      (todayCalendar.clone() as java.util.Calendar).apply {
+        add(java.util.Calendar.DAY_OF_YEAR, -1)
+      }
+    val yesterdayYear = yesterdayCalendar.get(java.util.Calendar.YEAR)
+    val yesterdayDayOfYear = yesterdayCalendar.get(java.util.Calendar.DAY_OF_YEAR)
+
+    val keyFormatter =
+      java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply {
+        this.timeZone = timeZone
+      }
+    val titleFormatter =
+      java.text.SimpleDateFormat("MMMM d, yyyy", locale).apply {
+        this.timeZone = timeZone
+      }
+    val photoCalendar = java.util.Calendar.getInstance(timeZone, locale)
+
+    val buckets = LinkedHashMap<String, Pair<String, MutableList<SheerPhoto>>>()
+
+    for (photo in sortedPhotos) {
+      val photoMillis = photo.dateAddedSeconds.coerceAtLeast(0L) * 1000L
+      photoCalendar.timeInMillis = photoMillis
+      val year = photoCalendar.get(java.util.Calendar.YEAR)
+      val dayOfYear = photoCalendar.get(java.util.Calendar.DAY_OF_YEAR)
+
+      val key: String
+      val title: String
+      when {
+        year == todayYear && dayOfYear == todayDayOfYear -> {
+          key = "today"
+          title = todayLabel
+        }
+        year == yesterdayYear && dayOfYear == yesterdayDayOfYear -> {
+          key = "yesterday"
+          title = yesterdayLabel
+        }
+        else -> {
+          val date = java.util.Date(photoMillis)
+          key = keyFormatter.format(date)
+          title = titleFormatter.format(date)
+        }
+      }
+
+      val entry = buckets.getOrPut(key) { title to mutableListOf() }
+      entry.second.add(photo)
+    }
+
+    return buckets.map { (key, titleAndItems) ->
+      GalleryDateSection(
+        key = key,
+        title = titleAndItems.first,
+        photos = titleAndItems.second,
+      )
+    }
+  }
+}
