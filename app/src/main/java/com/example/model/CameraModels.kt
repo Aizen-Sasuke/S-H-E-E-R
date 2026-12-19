@@ -246,6 +246,7 @@ data class SheerSettings(
   val tactileHaptics: Boolean = true,
   val shutterSound: Boolean = true,
   val shutterBlink: Boolean = true,
+  val antiFlickerMode: AntiFlickerMode = AntiFlickerMode.AUTO,
   val defaultAspectRatio: AspectRatioOption = AspectRatioOption.RATIO_4_3,
   val ivoryGallerySurface: Boolean = true,
 )

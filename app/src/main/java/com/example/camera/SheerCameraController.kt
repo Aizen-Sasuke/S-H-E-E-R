@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -13,7 +14,9 @@ import android.util.Rational
 import android.util.Size
 import android.view.Surface
 import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraInfo
@@ -38,6 +41,7 @@ import com.example.imaging.ImagingProfileSpec
 import com.example.imaging.SheerGlPreviewProcessor
 import com.example.imaging.SheerImagingProfiles
 import com.example.imaging.SheerPreviewCameraEffect
+import com.example.model.AntiFlickerMode
 import com.example.model.AspectRatioOption
 import com.example.model.CameraLensFacing
 import com.example.model.FlashMode
@@ -109,6 +113,8 @@ internal interface CameraSessionHandle {
   fun observeZoomState(onZoomChanged: (Float) -> Unit) {}
 
   fun setFlashMode(flashMode: FlashMode)
+
+  fun setAntiFlickerMode(mode: AntiFlickerMode) {}
 
   fun setTargetRotation(rotation: Int)
 
@@ -190,6 +196,7 @@ class SheerCameraController internal constructor(
   }
 
   private var latestFlashMode: FlashMode = FlashMode.OFF
+  private var latestAntiFlickerMode: AntiFlickerMode = AntiFlickerMode.AUTO
   private var latestZoomRatio: Float = 1.0f
   private var latestExposureEv: Float = 0.0f
   private var latestImagingProfile: ImagingProfileSpec = SheerImagingProfiles.Neutral
@@ -359,6 +366,7 @@ class SheerCameraController internal constructor(
     pendingConfig = null
 
     session.setFlashMode(latestFlashMode)
+    session.setAntiFlickerMode(latestAntiFlickerMode)
     session.setImagingProfile(latestImagingProfile)
     val clampedZoom = latestZoomRatio.coerceIn(session.minZoom, session.maxZoom)
     latestZoomRatio = clampedZoom
@@ -492,6 +500,11 @@ class SheerCameraController internal constructor(
   fun setFlashMode(flashMode: FlashMode) {
     latestFlashMode = flashMode
     activeSession?.setFlashMode(flashMode)
+  }
+
+  fun setAntiFlickerMode(mode: AntiFlickerMode) {
+    latestAntiFlickerMode = mode
+    activeSession?.setAntiFlickerMode(mode)
   }
 
   fun updateTargetRotation(rotation: Int) {
@@ -965,6 +978,7 @@ private class CameraXProviderHandle(
     }
 }
 
+@OptIn(ExperimentalCamera2Interop::class)
 private class CameraXSessionHandle(
   private val appContext: Context,
   private val camera: Camera,
@@ -1017,6 +1031,19 @@ private class CameraXSessionHandle(
 
   override fun setFlashMode(flashMode: FlashMode) {
     imageCapture.flashMode = flashMode.cameraXMode
+  }
+
+  override fun setAntiFlickerMode(mode: AntiFlickerMode) {
+    runCatching {
+      val options =
+        CaptureRequestOptions.Builder()
+          .setCaptureRequestOption(
+            CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
+            mode.camera2Mode,
+          )
+          .build()
+      Camera2CameraControl.from(camera.cameraControl).addCaptureRequestOptions(options)
+    }
   }
 
   override fun setTargetRotation(rotation: Int) {

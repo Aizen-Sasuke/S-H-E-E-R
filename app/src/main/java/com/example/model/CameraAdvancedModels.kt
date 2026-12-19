@@ -1,5 +1,6 @@
 package com.example.model
 
+import android.hardware.camera2.CaptureRequest
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -711,5 +712,50 @@ class ZoomRequestThrottler(
   fun reset(currentZoom: Float = Float.NaN) {
     lastDispatchMs = Long.MIN_VALUE
     lastSentZoom = currentZoom
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 6. Anti-Flicker (Camera2 AE Antibanding)
+// ---------------------------------------------------------------------------
+
+/**
+ * Maps user-selected lighting frequency anti-flicker modes to Camera2
+ * `CaptureRequest.CONTROL_AE_ANTIBANDING_MODE` constants.
+ */
+enum class AntiFlickerMode(
+  val key: String,
+  val label: String,
+  val description: String,
+  val camera2Mode: Int,
+) {
+  AUTO(
+    key = "auto",
+    label = "Auto",
+    description = "Adapts automatically to 50 Hz and 60 Hz lighting",
+    camera2Mode = CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_AUTO,
+  ),
+  HZ_50(
+    key = "50hz",
+    label = "50 Hz",
+    description = "Reduces banding in 50 Hz regions (Europe, Asia, Australia)",
+    camera2Mode = CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_50HZ,
+  ),
+  HZ_60(
+    key = "60hz",
+    label = "60 Hz",
+    description = "Reduces banding in 60 Hz regions (Americas, parts of Asia)",
+    camera2Mode = CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_60HZ,
+  ),
+  OFF(
+    key = "off",
+    label = "Off",
+    description = "Disables AE anti-banding correction",
+    camera2Mode = CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_OFF,
+  );
+
+  companion object {
+    fun fromKey(raw: String?): AntiFlickerMode =
+      entries.firstOrNull { it.key == raw } ?: AUTO
   }
 }

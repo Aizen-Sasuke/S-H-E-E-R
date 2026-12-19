@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.model.AntiFlickerMode
 import com.example.model.AspectRatioOption
 import com.example.model.CompositionGridMode
 import com.example.model.GoldenSpiralOrientation
@@ -33,6 +34,7 @@ class SheerSettingsRepository internal constructor(
     val TACTILE_HAPTICS = booleanPreferencesKey("tactile_haptics")
     val SHUTTER_SOUND = booleanPreferencesKey("shutter_sound")
     val SHUTTER_BLINK = booleanPreferencesKey("shutter_blink")
+    val ANTI_FLICKER_MODE = stringPreferencesKey("anti_flicker_mode")
     val DEFAULT_ASPECT = stringPreferencesKey("default_aspect_ratio")
     val IVORY_GALLERY = booleanPreferencesKey("ivory_gallery_surface")
     val SELECTED_PRESET_ID = stringPreferencesKey("selected_preset_id")
@@ -66,6 +68,7 @@ class SheerSettingsRepository internal constructor(
         tactileHaptics = prefs[Keys.TACTILE_HAPTICS] ?: true,
         shutterSound = prefs[Keys.SHUTTER_SOUND] ?: true,
         shutterBlink = prefs[Keys.SHUTTER_BLINK] ?: true,
+        antiFlickerMode = AntiFlickerMode.fromKey(prefs[Keys.ANTI_FLICKER_MODE]),
         defaultAspectRatio = aspectRatio,
         ivoryGallerySurface = prefs[Keys.IVORY_GALLERY] ?: true,
       )
@@ -121,6 +124,10 @@ class SheerSettingsRepository internal constructor(
 
   suspend fun updateShutterBlink(enabled: Boolean) {
     dataStore.edit { it[Keys.SHUTTER_BLINK] = enabled }
+  }
+
+  suspend fun updateAntiFlickerMode(mode: AntiFlickerMode) {
+    dataStore.edit { it[Keys.ANTI_FLICKER_MODE] = mode.key }
   }
 
   suspend fun updateDefaultAspectRatio(option: AspectRatioOption) {

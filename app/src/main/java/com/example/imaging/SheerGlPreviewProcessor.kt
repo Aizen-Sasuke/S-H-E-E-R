@@ -861,8 +861,9 @@ class SheerGlPreviewProcessor(
       void main() {
         vec2 sampleUv = vTexCoord;
         if (uEnabled > 0.5 && uPixelScale > 1.01) {
-          vec2 cellCount = max(vec2(16.0), uPixelCells);
-          sampleUv = (floor(vTexCoord * cellCount) + 0.5) / cellCount;
+          vec2 cellCount = max(vec2(1.0), uPixelCells);
+          vec2 cellIndex = clamp(floor(vTexCoord * cellCount), vec2(0.0), cellCount - 1.0);
+          sampleUv = (cellIndex + 0.5) / cellCount;
         }
         vec4 src = texture2D(uTexture, sampleUv);
         if (uEnabled < 0.5) {

@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.GridOn
 import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Vibration
+import androidx.compose.material.icons.outlined.WbIncandescent
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
@@ -43,6 +44,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.model.AntiFlickerMode
 import com.example.model.AspectRatioOption
 import com.example.model.CaptureResolutionPreset
 import com.example.model.CompositionGridMode
@@ -74,11 +76,13 @@ fun SettingsScreen(
   onUpdatePreferredCaptureResolution: (String) -> Unit = {},
   supportedResolutions: List<SupportedResolution> = emptyList(),
   activeAspectRatio: AspectRatioOption = settings.defaultAspectRatio,
+  onUpdateAntiFlickerMode: (AntiFlickerMode) -> Unit = {},
 ) {
   var showAspectSheet by remember { mutableStateOf(false) }
   var showGridSheet by remember { mutableStateOf(false) }
   var showSpiralSheet by remember { mutableStateOf(false) }
   var showResolutionSheet by remember { mutableStateOf(false) }
+  var showAntiFlickerSheet by remember { mutableStateOf(false) }
 
   val evaluatedPresets =
     remember(supportedResolutions, activeAspectRatio) {
@@ -217,8 +221,16 @@ fun SettingsScreen(
             icon = Icons.Outlined.FlashOn,
             checked = settings.shutterBlink,
             onCheckedChange = onUpdateShutterBlink,
-            showDivider = false,
             testTag = "settings_blink_row",
+          )
+          SheerSettingsRow(
+            title = stringResource(R.string.settings_antiflicker_title),
+            subtitle = stringResource(R.string.settings_antiflicker_subtitle),
+            icon = Icons.Outlined.WbIncandescent,
+            trailingValue = settings.antiFlickerMode.label,
+            onClick = { showAntiFlickerSheet = true },
+            showDivider = false,
+            testTag = "settings_antiflicker_row",
           )
 
           Spacer(modifier = Modifier.height(SheerTheme.spacing.dp24))
@@ -365,6 +377,28 @@ fun SettingsScreen(
               onClick = {
                 onUpdatePreferredCaptureResolution(option.preset.key)
                 showResolutionSheet = false
+              },
+            )
+          }
+        }
+      }
+    }
+
+    if (showAntiFlickerSheet) {
+      SheerBottomSheet(
+        title = stringResource(R.string.settings_antiflicker_title),
+        onDismissRequest = { showAntiFlickerSheet = false },
+      ) {
+        Column(verticalArrangement = Arrangement.spacedBy(SheerTheme.spacing.dp8)) {
+          AntiFlickerMode.entries.forEach { mode ->
+            SheetOptionCard(
+              title = mode.label,
+              subtitle = mode.description,
+              selected = mode == settings.antiFlickerMode,
+              testTag = "sheet_antiflicker_${mode.key}",
+              onClick = {
+                onUpdateAntiFlickerMode(mode)
+                showAntiFlickerSheet = false
               },
             )
           }

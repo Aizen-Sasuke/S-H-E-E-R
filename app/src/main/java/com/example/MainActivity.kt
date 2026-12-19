@@ -220,6 +220,7 @@ fun SheerApp(sheerViewModel: SheerViewModel = viewModel()) {
         onUpdateShutterSound = sheerViewModel::updateShutterSound,
         isSystemShutterSoundMandatory = sheerViewModel.isSystemShutterSoundMandatory,
         onUpdateShutterBlink = sheerViewModel::updateShutterBlink,
+        onUpdateAntiFlickerMode = sheerViewModel::updateAntiFlickerMode,
         onUpdateDefaultAspectRatio = sheerViewModel::updateDefaultAspectRatio,
         onUpdateIvoryGallerySurface = sheerViewModel::updateIvoryGallerySurface,
         onNavigateBack = { navController.popBackStack() },

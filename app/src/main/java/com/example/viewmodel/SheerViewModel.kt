@@ -13,6 +13,7 @@ import com.example.feedback.SheerHapticCue
 import com.example.feedback.SheerShutterSoundPlayer
 import com.example.imaging.SheerImagingProfiles
 import com.example.imaging.SheerLutRepository
+import com.example.model.AntiFlickerMode
 import com.example.model.AspectRatioOption
 import com.example.model.CameraLensFacing
 import com.example.model.CameraPreset
@@ -154,6 +155,7 @@ class SheerViewModel internal constructor(
     viewModelScope.launch {
       settingsRepository.settingsFlow.collect { latest ->
         latestShutterSoundEnabled = latest.shutterSound
+        cameraController.setAntiFlickerMode(latest.antiFlickerMode)
       }
     }
     viewModelScope.launch {
@@ -888,6 +890,12 @@ class SheerViewModel internal constructor(
 
   fun updateShutterBlink(enabled: Boolean) {
     viewModelScope.launch { settingsRepository.updateShutterBlink(enabled) }
+  }
+
+  fun updateAntiFlickerMode(mode: AntiFlickerMode) {
+    cameraController.setAntiFlickerMode(mode)
+    viewModelScope.launch { settingsRepository.updateAntiFlickerMode(mode) }
+    _hapticEvents.tryEmit(SheerHapticCue.SELECTION_TICK)
   }
 
   fun updateDefaultAspectRatio(option: AspectRatioOption) {

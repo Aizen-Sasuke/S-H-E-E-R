@@ -44,6 +44,111 @@ object SheerToneMath {
     return cellsX to cellsY
   }
 
+  /**
+   * Maps a pixel coordinate's center `(coord + 0.5) / extent` to its zero-based cell index,
+   * matching GLSL `clamp(floor(vTexCoord * cellCount), 0.0, cellCount - 1.0)`.
+   */
+  fun computeCellIndex(
+    coord: Int,
+    extent: Int,
+    cellCount: Int,
+  ): Int {
+    if (extent <= 1 || cellCount <= 1) return 0
+    val normalized = (coord + 0.5f) / extent.toFloat()
+    return kotlin.math.floor(normalized * cellCount.toFloat())
+      .toInt()
+      .coerceIn(0, cellCount - 1)
+  }
+
+  /**
+   * Normalized cell-center coordinate `(cellIndex + 0.5) / cellCount`,
+   * matching GLSL `(cellIndex + 0.5) / cellCount`.
+   */
+  fun computeCellCenterUv(
+    cellIndex: Int,
+    cellCount: Int,
+  ): Float {
+    val safeCount = cellCount.coerceAtLeast(1)
+    val clampedIndex = cellIndex.coerceIn(0, safeCount - 1)
+    return (clampedIndex + 0.5f) / safeCount.toFloat()
+  }
+
+  /**
+   * 1D sample indices and blend fraction matching OpenGL ES `GL_LINEAR` with `GL_CLAMP_TO_EDGE`
+   * (where texel `i` center sits at `(i + 0.5) / extent`).
+   */
+  data class BilinearTap1D(
+    val i0: Int,
+    val i1: Int,
+    val frac: Float,
+  )
+
+  fun computeBilinearTap1D(
+    normalizedUv: Float,
+    extent: Int,
+  ): BilinearTap1D {
+    if (extent <= 1) return BilinearTap1D(0, 0, 0f)
+    val maxIndex = extent - 1
+    val pos = (normalizedUv * extent.toFloat() - 0.5f).coerceIn(0f, maxIndex.toFloat())
+    val i0 = kotlin.math.floor(pos).toInt().coerceIn(0, maxIndex)
+    val i1 = (i0 + 1).coerceAtMost(maxIndex)
+    val frac = (pos - i0.toFloat()).coerceIn(0f, 1f)
+    return BilinearTap1D(i0 = i0, i1 = i1, frac = frac)
+  }
+
+  /**
+   * Bilinearly blends four ARGB pixels using the given horizontal and vertical fractions.
+   */
+  fun bilinearBlendArgb(
+    c00: Int,
+    c10: Int,
+    c01: Int,
+    c11: Int,
+    fx: Float,
+    fy: Float,
+  ): Int {
+    val invFx = 1.0f - fx
+    val invFy = 1.0f - fy
+    val w00 = invFx * invFy
+    val w10 = fx * invFy
+    val w01 = invFx * fy
+    val w11 = fx * fy
+
+    val a =
+      (((c00 ushr 24) and 0xFF) * w00 +
+        ((c10 ushr 24) and 0xFF) * w10 +
+        ((c01 ushr 24) and 0xFF) * w01 +
+        ((c11 ushr 24) and 0xFF) * w11 +
+        0.5f)
+        .toInt()
+        .coerceIn(0, 255)
+    val r =
+      (((c00 ushr 16) and 0xFF) * w00 +
+        ((c10 ushr 16) and 0xFF) * w10 +
+        ((c01 ushr 16) and 0xFF) * w01 +
+        ((c11 ushr 16) and 0xFF) * w11 +
+        0.5f)
+        .toInt()
+        .coerceIn(0, 255)
+    val g =
+      (((c00 ushr 8) and 0xFF) * w00 +
+        ((c10 ushr 8) and 0xFF) * w10 +
+        ((c01 ushr 8) and 0xFF) * w01 +
+        ((c11 ushr 8) and 0xFF) * w11 +
+        0.5f)
+        .toInt()
+        .coerceIn(0, 255)
+    val b =
+      ((c00 and 0xFF) * w00 +
+        (c10 and 0xFF) * w10 +
+        (c01 and 0xFF) * w01 +
+        (c11 and 0xFF) * w11 +
+        0.5f)
+        .toInt()
+        .coerceIn(0, 255)
+    return (a shl 24) or (r shl 16) or (g shl 8) or b
+  }
+
   fun applyToneCurve(
     luminance: Float,
     contrast: Float,
