@@ -5,11 +5,10 @@ import com.example.R
 import com.example.imaging.SheerImagingProfiles
 
 /**
- * Top-level browsing categories for SHEER's virtual camera shelf.
+ * Top-level browsing categories for SHEER's virtual camera collection.
  *
- * Includes filter tabs ([ALL], [FAVORITES]) alongside domain categories designed to scale
- * cleanly as future camera families ship. Categories marked [isFuture] represent out-of-scope
- * roadmap slots (such as video) with zero pretend capture modes.
+ * Includes filter tabs ([ALL], [FAVORITES]) alongside the four domain categories mirroring the
+ * full target catalog structure (Digital & CCD, Film & Disposable, Instant & Creative, Video).
  */
 enum class CameraCategory(
   val id: String,
@@ -21,35 +20,34 @@ enum class CameraCategory(
   ALL(
     id = "all",
     title = "All",
-    subtitle = "Every active virtual camera in your collection.",
+    subtitle = "Every camera entry across active and planned collections.",
     isFilterTab = true,
   ),
   FAVORITES(
     id = "favorites",
     title = "Favorites",
-    subtitle = "Your pinned everyday cameras for quick access.",
+    subtitle = "Your pinned active cameras for quick access.",
     isFilterTab = true,
   ),
   DIGITAL_CCD(
     id = "digital_ccd",
     title = "Digital & CCD",
-    subtitle = "Early-2000s compact sensors, crisp daylight glass, and direct-flash snapshots.",
+    subtitle = "Early mobile sensors, compact CCD cameras, and street digital bodies.",
   ),
   FILM_DISPOSABLE(
     id = "film_disposable",
     title = "Film & Disposable",
-    subtitle = "Tungsten evenings, tactile grain, and classic monochrome emulsions.",
+    subtitle = "Warm color stocks, single-use cameras, toy medium-format, and monochrome.",
   ),
-  INSTANT_EXPERIMENTAL(
-    id = "instant_experimental",
-    title = "Instant & Experimental",
-    subtitle = "Square instant frames, multi-exposure, and experimental print formats.",
-    isFuture = true,
+  INSTANT_CREATIVE(
+    id = "instant_creative",
+    title = "Instant & Creative",
+    subtitle = "Square instant prints and multi-frame creative formats.",
   ),
   VIDEO(
     id = "video",
     title = "Video",
-    subtitle = "Magnetic tape and cine-inspired motion capture (out of scope for still phases).",
+    subtitle = "Tape and cine motion formats (planned for a future video engine).",
     isFuture = true,
   );
 
@@ -81,16 +79,16 @@ data class CameraCapabilities(
 )
 
 /**
- * First-class representation of a virtual camera in SHEER's catalog.
- *
- * Maps directly to a working [CameraPreset] and [com.example.imaging.ImagingProfileSpec] so
- * selection, capture, LUT loading, and persistence remain backward-compatible across versions.
+ * Active, shootable virtual camera wired to a real [CameraPreset] and
+ * [com.example.imaging.ImagingProfileSpec] (unique 3D `.cube` LUT or monochrome curve +
+ * shared CPU/GPU effects).
  */
 data class VirtualCamera(
   val id: String,
   val presetId: String,
   val displayName: String,
   val code: String,
+  val referenceLabel: String,
   val category: CameraCategory,
   val shortSubtitle: String,
   val personalityNote: String,
@@ -110,15 +108,17 @@ data class VirtualCamera(
 }
 
 /**
- * Non-shootable roadmap blueprint metadata documenting future original camera concepts.
- * Kept strictly separate from [SheerCameraCatalog.cameras] so planned concepts never masquerade
- * as working capture profiles.
+ * Honest, non-selectable planned catalog entry representing a distinct reference camera experience
+ * that has not yet been implemented. Kept strictly separate from [SheerCameraCatalog.cameras] so
+ * users can browse the full roadmap without ever encountering fake or duplicated cameras.
  */
-data class CameraRoadmapConcept(
+data class PlannedCameraEntry(
   val id: String,
-  val category: CameraCategory,
+  val referenceLabel: String,
   val workingTitle: String,
-  val styleNote: String,
+  val category: CameraCategory,
+  val shortSubtitle: String,
+  val plannedReason: String,
   val statusLabel: String = "Planned",
 )
 
@@ -128,16 +128,18 @@ object SheerCameraCatalog {
   val sampleOriginalRes: Int = R.drawable.img_sample_original
 
   /**
-   * The four currently implemented, shootable virtual cameras backed by real SHEER imaging
-   * profiles (3D `.cube` LUTs for June/Mabel/Frankie and weighted monochrome curve for Mono 400).
+   * 12 active, shootable virtual cameras — 4 original profiles (preserved IDs) + 8 new expansion
+   * profiles, each with its own unique imaging behavior and processed sample frame.
    */
   val cameras: List<VirtualCamera> =
     listOf(
+      // --- Digital & CCD (6 active) ---
       VirtualCamera(
         id = SheerImagingProfiles.ID_JUNE,
         presetId = SheerImagingProfiles.ID_JUNE,
         displayName = "June",
         code = "JUNE",
+        referenceLabel = "D Classic",
         category = CameraCategory.DIGITAL_CCD,
         shortSubtitle = "Daylight compact CCD",
         personalityNote =
@@ -160,6 +162,7 @@ object SheerCameraCatalog {
         presetId = SheerImagingProfiles.ID_MABEL,
         displayName = "Mabel",
         code = "MABEL",
+        referenceLabel = "CCD R",
         category = CameraCategory.DIGITAL_CCD,
         shortSubtitle = "Direct-flash snapshot",
         personalityNote =
@@ -182,7 +185,8 @@ object SheerCameraCatalog {
         presetId = SheerImagingProfiles.ID_FRANKIE,
         displayName = "Frankie",
         code = "FRANKIE",
-        category = CameraCategory.FILM_DISPOSABLE,
+        referenceLabel = "NT16",
+        category = CameraCategory.DIGITAL_CCD,
         shortSubtitle = "Warm tungsten low-light",
         personalityNote =
           "Evening street compact dressed in charcoal and leatherette. Delivers amber-ivory midtones, forgiving lifted shadows, creamy highlights, and tactile grain.",
@@ -200,10 +204,82 @@ object SheerCameraCatalog {
         futureCustomSettingsKeys = listOf("grain_strength", "shadow_lift"),
       ),
       VirtualCamera(
+        id = SheerImagingProfiles.ID_PICO_04,
+        presetId = SheerImagingProfiles.ID_PICO_04,
+        displayName = "Pico 04",
+        code = "PICO-04",
+        referenceLabel = "Nokia",
+        category = CameraCategory.DIGITAL_CCD,
+        shortSubtitle = "Lo-res mobile CCD",
+        personalityNote =
+          "Inspired by early-2000s candybar phone sensors: genuine low-resolution pixel block sampling, cool green-shifted shadows, heavy digital grit, and compact vignette.",
+        cameraBodyRes = R.drawable.img_cam_pico_04,
+        samplePhotoRes = R.drawable.img_sample_pico_04,
+        imagingProfileId = SheerImagingProfiles.ID_PICO_04,
+        capabilities =
+          CameraCapabilities(
+            supportedAspectRatios = listOf(AspectRatioOption.RATIO_4_3, AspectRatioOption.RATIO_1_1, AspectRatioOption.RATIO_16_9),
+            flashCapability = CameraFlashCapability.FIXED_OFF,
+            sensorSummary = "33³ LUT · Lo-Res",
+            limitationNote = "Intentionally softens fine detail via low-res pixel sampling on preview and export.",
+          ),
+        accessorySlots = listOf("date_stamp"),
+        futureCustomSettingsKeys = listOf("pixel_scale", "grain_strength"),
+      ),
+      VirtualCamera(
+        id = SheerImagingProfiles.ID_POCKET_C,
+        presetId = SheerImagingProfiles.ID_POCKET_C,
+        displayName = "Pocket C",
+        code = "PKT-C",
+        referenceLabel = "CCD",
+        category = CameraCategory.DIGITAL_CCD,
+        shortSubtitle = "Classic flash CCD",
+        personalityNote =
+          "Silver pocket CCD compact built for crisp daylight and flash snapshots: cool cyan-blue highlights, punchy color clarity, clean contrast, and subtle corner falloff.",
+        cameraBodyRes = R.drawable.img_cam_pocket_c,
+        samplePhotoRes = R.drawable.img_sample_pocket_c,
+        imagingProfileId = SheerImagingProfiles.ID_POCKET_C,
+        capabilities =
+          CameraCapabilities(
+            supportedAspectRatios = listOf(AspectRatioOption.RATIO_4_3, AspectRatioOption.RATIO_1_1, AspectRatioOption.RATIO_16_9),
+            flashCapability = CameraFlashCapability.SNAPSHOT_FLASH,
+            sensorSummary = "33³ LUT · Flash CCD",
+            limitationNote = "Cooler highlight curve favors outdoor blue skies and flash-lit interiors.",
+          ),
+        accessorySlots = listOf("flash_diffuser", "date_stamp"),
+        futureCustomSettingsKeys = listOf("cool_bias", "flash_punch"),
+      ),
+      VirtualCamera(
+        id = SheerImagingProfiles.ID_STREET_28,
+        presetId = SheerImagingProfiles.ID_STREET_28,
+        displayName = "Street 28",
+        code = "STR-28",
+        referenceLabel = "GR2",
+        category = CameraCategory.DIGITAL_CCD,
+        shortSubtitle = "High-contrast street",
+        personalityNote =
+          "Matte-black pocket street camera delivering crisp positive-film tonal bite: anchored cool-graphite blacks, punchy micro-contrast, and optical vignette.",
+        cameraBodyRes = R.drawable.img_cam_street_28,
+        samplePhotoRes = R.drawable.img_sample_street_28,
+        imagingProfileId = SheerImagingProfiles.ID_STREET_28,
+        capabilities =
+          CameraCapabilities(
+            supportedAspectRatios = listOf(AspectRatioOption.RATIO_4_3, AspectRatioOption.RATIO_1_1, AspectRatioOption.RATIO_16_9),
+            flashCapability = CameraFlashCapability.OFF_AUTO_ON,
+            sensorSummary = "33³ LUT · Street",
+            limitationNote = "Strong shadow anchor; best for architectural light and high-contrast scenes.",
+          ),
+        accessorySlots = listOf("snap_focus_indicator", "vignette"),
+        futureCustomSettingsKeys = listOf("contrast_grade", "vignette_strength"),
+      ),
+
+      // --- Film & Disposable (5 active) ---
+      VirtualCamera(
         id = SheerImagingProfiles.ID_MONO_400,
         presetId = SheerImagingProfiles.ID_MONO_400,
         displayName = "Mono 400",
         code = "SH-02",
+        referenceLabel = "D Black",
         category = CameraCategory.FILM_DISPOSABLE,
         shortSubtitle = "Silver gelatin monochrome",
         personalityNote =
@@ -221,52 +297,364 @@ object SheerCameraCatalog {
         accessorySlots = listOf("yellow_filter", "red_filter", "film_border"),
         futureCustomSettingsKeys = listOf("contrast_grade", "grain_strength"),
       ),
+      VirtualCamera(
+        id = SheerImagingProfiles.ID_QUICK_400,
+        presetId = SheerImagingProfiles.ID_QUICK_400,
+        displayName = "Quick 400",
+        code = "QCK-400",
+        referenceLabel = "FQS R",
+        category = CameraCategory.FILM_DISPOSABLE,
+        shortSubtitle = "Disposable 35mm",
+        personalityNote =
+          "Forest-green single-use camera tuned for candid daylight and party flash: lifted emerald-cyan shadows, warm highlights, light bloom, vignette, and gritty grain.",
+        cameraBodyRes = R.drawable.img_cam_quick_400,
+        samplePhotoRes = R.drawable.img_sample_quick_400,
+        imagingProfileId = SheerImagingProfiles.ID_QUICK_400,
+        capabilities =
+          CameraCapabilities(
+            supportedAspectRatios = listOf(AspectRatioOption.RATIO_4_3, AspectRatioOption.RATIO_1_1, AspectRatioOption.RATIO_16_9),
+            flashCapability = CameraFlashCapability.SNAPSHOT_FLASH,
+            sensorSummary = "33³ LUT · Disposable",
+            limitationNote = "Lifted green-cyan shadows replicate consumer single-use film scans.",
+          ),
+        accessorySlots = listOf("date_stamp", "flash_diffuser"),
+        futureCustomSettingsKeys = listOf("shadow_tint", "grain_strength"),
+      ),
+      VirtualCamera(
+        id = SheerImagingProfiles.ID_AMBER_30,
+        presetId = SheerImagingProfiles.ID_AMBER_30,
+        displayName = "Amber 30",
+        code = "AMB-30",
+        referenceLabel = "XT30",
+        category = CameraCategory.FILM_DISPOSABLE,
+        shortSubtitle = "Warm film simulation",
+        personalityNote =
+          "Classic rangefinder-style body with golden-apricot highlights, muted olive foliage, creamy skin transitions, and a subtle warm highlight bloom.",
+        cameraBodyRes = R.drawable.img_cam_amber_30,
+        samplePhotoRes = R.drawable.img_sample_amber_30,
+        imagingProfileId = SheerImagingProfiles.ID_AMBER_30,
+        capabilities =
+          CameraCapabilities(
+            supportedAspectRatios = listOf(AspectRatioOption.RATIO_4_3, AspectRatioOption.RATIO_1_1, AspectRatioOption.RATIO_16_9),
+            flashCapability = CameraFlashCapability.OFF_AUTO_ON,
+            sensorSummary = "33³ LUT · Warm Film",
+            limitationNote = "Warm daylight balance with soft highlight bloom.",
+          ),
+        accessorySlots = listOf("halation", "film_border"),
+        futureCustomSettingsKeys = listOf("warmth_bias", "bloom_amount"),
+      ),
+      VirtualCamera(
+        id = SheerImagingProfiles.ID_MOODY_X,
+        presetId = SheerImagingProfiles.ID_MOODY_X,
+        displayName = "Moody X",
+        code = "MDY-X",
+        referenceLabel = "FUJI-X",
+        category = CameraCategory.FILM_DISPOSABLE,
+        shortSubtitle = "Desaturated editorial film",
+        personalityNote =
+          "Slate-titanium compact tuned for quiet overcast moods: desaturated teal-slate shadows, restrained greens, bronze midtones, and compressed cinematic highlights.",
+        cameraBodyRes = R.drawable.img_cam_moody_x,
+        samplePhotoRes = R.drawable.img_sample_moody_x,
+        imagingProfileId = SheerImagingProfiles.ID_MOODY_X,
+        capabilities =
+          CameraCapabilities(
+            supportedAspectRatios = listOf(AspectRatioOption.RATIO_4_3, AspectRatioOption.RATIO_1_1, AspectRatioOption.RATIO_16_9),
+            flashCapability = CameraFlashCapability.OFF_AUTO_ON,
+            sensorSummary = "33³ LUT · Moody",
+            limitationNote = "Intentionally muted palette for overcast streets and editorial portraits.",
+          ),
+        accessorySlots = listOf("film_border", "vignette"),
+        futureCustomSettingsKeys = listOf("saturation", "shadow_coolness"),
+      ),
+      VirtualCamera(
+        id = SheerImagingProfiles.ID_TOY_120,
+        presetId = SheerImagingProfiles.ID_TOY_120,
+        displayName = "Toy 120",
+        code = "TOY-120",
+        referenceLabel = "Hoga",
+        category = CameraCategory.FILM_DISPOSABLE,
+        shortSubtitle = "Medium-format lo-fi",
+        personalityNote =
+          "Boxy plastic-lens 120 camera defaulting to square framing: heavy radial optical vignette, cross-processed shadows, warm dreamy bloom, and coarse analog grain.",
+        cameraBodyRes = R.drawable.img_cam_toy_120,
+        samplePhotoRes = R.drawable.img_sample_toy_120,
+        imagingProfileId = SheerImagingProfiles.ID_TOY_120,
+        capabilities =
+          CameraCapabilities(
+            supportedAspectRatios = listOf(AspectRatioOption.RATIO_1_1, AspectRatioOption.RATIO_4_3, AspectRatioOption.RATIO_16_9),
+            flashCapability = CameraFlashCapability.OFF_AUTO_ON,
+            sensorSummary = "33³ LUT · Toy 120",
+            limitationNote = "Defaults to 1:1 square format with heavy corner darkening and highlight glow.",
+          ),
+        accessorySlots = listOf("light_leak", "film_border"),
+        futureCustomSettingsKeys = listOf("vignette_strength", "bloom_amount"),
+      ),
+
+      // --- Instant & Creative (1 active) ---
+      VirtualCamera(
+        id = SheerImagingProfiles.ID_SQUARE_600,
+        presetId = SheerImagingProfiles.ID_SQUARE_600,
+        displayName = "Square 600",
+        code = "SQ-600",
+        referenceLabel = "Inst SQ",
+        category = CameraCategory.INSTANT_CREATIVE,
+        shortSubtitle = "Instant square print",
+        personalityNote =
+          "Cream-bodied instant camera defaulting to 1:1 square frames: matte lifted shadows, soft chemical fade, warm creamy bloom, and gentle optical falloff.",
+        cameraBodyRes = R.drawable.img_cam_square_600,
+        samplePhotoRes = R.drawable.img_sample_square_600,
+        imagingProfileId = SheerImagingProfiles.ID_SQUARE_600,
+        capabilities =
+          CameraCapabilities(
+            supportedAspectRatios = listOf(AspectRatioOption.RATIO_1_1, AspectRatioOption.RATIO_4_3),
+            flashCapability = CameraFlashCapability.SNAPSHOT_FLASH,
+            sensorSummary = "33³ LUT · Instant",
+            limitationNote = "Chemical print frame borders are planned as a future print-border option.",
+          ),
+        accessorySlots = listOf("instant_border", "light_leak"),
+        futureCustomSettingsKeys = listOf("fade_amount", "bloom_amount"),
+      ),
     )
 
   /**
-   * Future original camera concepts retained strictly as non-interactive roadmap metadata.
-   * No brand trademarks or fake active profiles are included.
+   * 27 honest, non-selectable planned catalog entries so every single item in the 39-camera
+   * reference lineup is explicitly tracked without pretending unimplemented modes work.
    */
-  val roadmapConcepts: List<CameraRoadmapConcept> =
+  val plannedEntries: List<PlannedCameraEntry> =
     listOf(
-      CameraRoadmapConcept(
-        id = "concept_pocket_lo_fi",
+      // --- Digital & CCD (7 planned) ---
+      PlannedCameraEntry(
+        id = "planned_motorola",
+        referenceLabel = "Motorola",
+        workingTitle = "Flip 05",
         category = CameraCategory.DIGITAL_CCD,
-        workingTitle = "Lo-Res Flip Sensor",
-        styleNote = "Early mobile-era softness, tight color palette, and pocket snapshot framing.",
+        shortSubtitle = "Early flip-phone flash",
+        plannedReason = "Needs dedicated chromatic fringe and harsh flash tone curve.",
       ),
-      CameraRoadmapConcept(
-        id = "concept_pastel_compact",
+      PlannedCameraEntry(
+        id = "planned_5s",
+        referenceLabel = "5S",
+        workingTitle = "Pocket 13",
+        category = CameraCategory.DIGITAL_CCD,
+        shortSubtitle = "Early smartphone clarity",
+        plannedReason = "Planned neutral-warm mobile ISP sharpening and highlight curve.",
+      ),
+      PlannedCameraEntry(
+        id = "planned_g_ccd",
+        referenceLabel = "G-CCD",
+        workingTitle = "Gold CCD",
+        category = CameraCategory.DIGITAL_CCD,
+        shortSubtitle = "Warm-gold compact sensor",
+        plannedReason = "Planned dedicated golden-skin CCD LUT.",
+      ),
+      PlannedCameraEntry(
+        id = "planned_cpm35",
+        referenceLabel = "CPM35",
+        workingTitle = "Pastel Compact",
+        category = CameraCategory.DIGITAL_CCD,
+        shortSubtitle = "Soft pastel compact",
+        plannedReason = "Planned airy pastel LUT with matte highlight compression.",
+      ),
+      PlannedCameraEntry(
+        id = "planned_grd_r",
+        referenceLabel = "GRD R",
+        workingTitle = "Street Noir R",
+        category = CameraCategory.DIGITAL_CCD,
+        shortSubtitle = "High-contrast street mono",
+        plannedReason = "Planned ultra-crisp street monochrome curve distinct from Mono 400.",
+      ),
+      PlannedCameraEntry(
+        id = "planned_gr_f",
+        referenceLabel = "GR F",
+        workingTitle = "Street F",
+        category = CameraCategory.DIGITAL_CCD,
+        shortSubtitle = "Warm street positive",
+        plannedReason = "Planned warm-shifted street positive LUT.",
+      ),
+      PlannedCameraEntry(
+        id = "planned_s_classic",
+        referenceLabel = "S Classic",
+        workingTitle = "Silver S",
+        category = CameraCategory.DIGITAL_CCD,
+        shortSubtitle = "Classic silver digital",
+        plannedReason = "Planned cool-silver everyday compact LUT.",
+      ),
+
+      // --- Film & Disposable (13 planned) ---
+      PlannedCameraEntry(
+        id = "planned_120ed",
+        referenceLabel = "120ED",
+        workingTitle = "Roll 120",
         category = CameraCategory.FILM_DISPOSABLE,
-        workingTitle = "Pastel Day 35",
-        styleNote = "Airy daylight film response with gentle matte shadows and warm highlights.",
+        shortSubtitle = "Medium-format color roll",
+        plannedReason = "Planned balanced 120 color-negative LUT.",
       ),
-      CameraRoadmapConcept(
-        id = "concept_disposable_party",
+      PlannedCameraEntry(
+        id = "planned_fino35",
+        referenceLabel = "Fino35",
+        workingTitle = "Fino 35",
         category = CameraCategory.FILM_DISPOSABLE,
-        workingTitle = "Single-Use Flash",
-        styleNote = "Fixed-focus disposable look with punchy green-cyan shadow cast.",
+        shortSubtitle = "Lo-res 35mm compact",
+        plannedReason = "Planned soft-focus consumer 35mm pipeline.",
       ),
-      CameraRoadmapConcept(
-        id = "concept_instant_square",
-        category = CameraCategory.INSTANT_EXPERIMENTAL,
-        workingTitle = "Square Print Instant",
-        styleNote = "Classic square framing with soft chemical fade and optional ivory border.",
+      PlannedCameraEntry(
+        id = "planned_cannon",
+        referenceLabel = "Cannon",
+        workingTitle = "Range 35",
+        category = CameraCategory.FILM_DISPOSABLE,
+        shortSubtitle = "Classic 35mm compact",
+        plannedReason = "Planned classic warm-red compact film LUT.",
       ),
-      CameraRoadmapConcept(
-        id = "concept_double_exposure",
-        category = CameraCategory.INSTANT_EXPERIMENTAL,
-        workingTitle = "Double Exposure & Collage",
-        styleNote = "Layered still-frame compositing and multi-frame contact sheets.",
+      PlannedCameraEntry(
+        id = "planned_konica",
+        referenceLabel = "Konica",
+        workingTitle = "Skin 200",
+        category = CameraCategory.FILM_DISPOSABLE,
+        shortSubtitle = "Warm skin & metallic",
+        plannedReason = "Planned peach-skin LUT with crisp metallic highlights.",
       ),
-      CameraRoadmapConcept(
-        id = "concept_tape_cam",
+      PlannedCameraEntry(
+        id = "planned_fxn_r",
+        referenceLabel = "FXN R",
+        workingTitle = "Verdant 400",
+        category = CameraCategory.FILM_DISPOSABLE,
+        shortSubtitle = "Lush green negative",
+        plannedReason = "Planned emerald-shadow consumer negative LUT.",
+      ),
+      PlannedCameraEntry(
+        id = "planned_d_fun_s",
+        referenceLabel = "D Fun S",
+        workingTitle = "SunSnap 800",
+        category = CameraCategory.FILM_DISPOSABLE,
+        shortSubtitle = "High-speed disposable",
+        plannedReason = "Planned punchy warm-yellow disposable flash LUT.",
+      ),
+      PlannedCameraEntry(
+        id = "planned_ofm",
+        referenceLabel = "OFM",
+        workingTitle = "Frame 400",
+        category = CameraCategory.FILM_DISPOSABLE,
+        shortSubtitle = "Everyday 35mm frame",
+        plannedReason = "Planned balanced daylight consumer film LUT.",
+      ),
+      PlannedCameraEntry(
+        id = "planned_paf_r",
+        referenceLabel = "PAF R",
+        workingTitle = "Half 35",
+        category = CameraCategory.FILM_DISPOSABLE,
+        shortSubtitle = "Half-frame travel film",
+        plannedReason = "Planned paired half-frame diptych layout and warm travel LUT.",
+      ),
+      PlannedCameraEntry(
+        id = "planned_135sr",
+        referenceLabel = "135SR",
+        workingTitle = "Street 135",
+        category = CameraCategory.FILM_DISPOSABLE,
+        shortSubtitle = "Punchy 35mm SLR",
+        plannedReason = "Planned crisp 35mm SLR color LUT.",
+      ),
+      PlannedCameraEntry(
+        id = "planned_s_67",
+        referenceLabel = "S 67",
+        workingTitle = "Studio 67",
+        category = CameraCategory.FILM_DISPOSABLE,
+        shortSubtitle = "6×7 portrait medium format",
+        plannedReason = "Planned clean portrait-negative curve with subtle pastel skin.",
+      ),
+      PlannedCameraEntry(
+        id = "planned_slide_p",
+        referenceLabel = "Slide P",
+        workingTitle = "Chrome 100",
+        category = CameraCategory.FILM_DISPOSABLE,
+        shortSubtitle = "Vivid slide positive",
+        plannedReason = "Planned high-saturation reversal slide LUT.",
+      ),
+      PlannedCameraEntry(
+        id = "planned_classic_u",
+        referenceLabel = "Classic U",
+        workingTitle = "Classic 400",
+        category = CameraCategory.FILM_DISPOSABLE,
+        shortSubtitle = "Neutral-warm print roll",
+        plannedReason = "Planned understated everyday print-film LUT.",
+      ),
+      PlannedCameraEntry(
+        id = "planned_d_exp",
+        referenceLabel = "D Exp",
+        workingTitle = "Double Exp",
+        category = CameraCategory.FILM_DISPOSABLE,
+        shortSubtitle = "Double-exposure still",
+        plannedReason = "Requires a two-frame capture compositor pipeline.",
+      ),
+
+      // --- Instant & Creative (1 planned) ---
+      PlannedCameraEntry(
+        id = "planned_collage",
+        referenceLabel = "Collage",
+        workingTitle = "Contact Grid",
+        category = CameraCategory.INSTANT_CREATIVE,
+        shortSubtitle = "Multi-frame collage",
+        plannedReason = "Requires a multi-capture layout composer and border renderer.",
+      ),
+
+      // --- Video (6 planned — out of scope for still phases) ---
+      PlannedCameraEntry(
+        id = "planned_dv",
+        referenceLabel = "DV camera collection",
+        workingTitle = "MiniDV Tape",
         category = CameraCategory.VIDEO,
-        workingTitle = "Analog Tape & Cine Motion",
-        styleNote = "Out of scope for the current still-camera phases; reserved for a future video engine.",
-        statusLabel = "Future",
+        shortSubtitle = "Early digital tape video",
+        plannedReason = "Out of scope: requires a dedicated video capture & encoding engine.",
+        statusLabel = "Future Video",
+      ),
+      PlannedCameraEntry(
+        id = "planned_vhs",
+        referenceLabel = "VHS",
+        workingTitle = "Magnetic VHS",
+        category = CameraCategory.VIDEO,
+        shortSubtitle = "Analog magnetic tape",
+        plannedReason = "Out of scope: requires real-time video scanline & audio processing.",
+        statusLabel = "Future Video",
+      ),
+      PlannedCameraEntry(
+        id = "planned_8mm",
+        referenceLabel = "8mm",
+        workingTitle = "Home Cine 8",
+        category = CameraCategory.VIDEO,
+        shortSubtitle = "8mm home movie reel",
+        plannedReason = "Out of scope: requires frame-rate cadence and video pipeline.",
+        statusLabel = "Future Video",
+      ),
+      PlannedCameraEntry(
+        id = "planned_16mm",
+        referenceLabel = "16mm",
+        workingTitle = "Cine 16",
+        category = CameraCategory.VIDEO,
+        shortSubtitle = "16mm film motion",
+        plannedReason = "Out of scope: requires video capture, gate weave, and encoding.",
+        statusLabel = "Future Video",
+      ),
+      PlannedCameraEntry(
+        id = "planned_kv80",
+        referenceLabel = "KV80",
+        workingTitle = "Tape KV80",
+        category = CameraCategory.VIDEO,
+        shortSubtitle = "Retro camcorder 80",
+        plannedReason = "Out of scope: reserved for a future video engine phase.",
+        statusLabel = "Future Video",
+      ),
+      PlannedCameraEntry(
+        id = "planned_kv88",
+        referenceLabel = "KV88",
+        workingTitle = "Tape KV88 (Legacy)",
+        category = CameraCategory.VIDEO,
+        shortSubtitle = "Legacy camcorder reference",
+        plannedReason = "Legacy video reference retained for catalog completeness.",
+        statusLabel = "Legacy Video",
       ),
     )
+
+  val totalCatalogCount: Int
+    get() = cameras.size + plannedEntries.size
 
   fun findByPresetId(presetId: String?): VirtualCamera {
     val normalized = SheerPresets.normalizePresetId(presetId)
@@ -279,18 +667,44 @@ object SheerCameraCatalog {
   fun camerasForCategory(
     category: CameraCategory,
     favoriteCameraIds: Set<String> = emptySet(),
-  ): List<VirtualCamera> =
-    when (category) {
-      CameraCategory.ALL -> cameras
-      CameraCategory.FAVORITES -> cameras.filter { it.id in favoriteCameraIds }
-      else -> cameras.filter { it.category == category }
+    query: String = "",
+  ): List<VirtualCamera> {
+    val base =
+      when (category) {
+        CameraCategory.ALL -> cameras
+        CameraCategory.FAVORITES -> cameras.filter { it.id in favoriteCameraIds }
+        else -> cameras.filter { it.category == category }
+      }
+    val q = query.trim()
+    if (q.isEmpty()) return base
+    return base.filter { cam ->
+      cam.displayName.contains(q, ignoreCase = true) ||
+        cam.code.contains(q, ignoreCase = true) ||
+        cam.referenceLabel.contains(q, ignoreCase = true) ||
+        cam.shortSubtitle.contains(q, ignoreCase = true) ||
+        cam.category.title.contains(q, ignoreCase = true)
     }
+  }
 
-  fun roadmapForCategory(category: CameraCategory): List<CameraRoadmapConcept> =
-    when (category) {
-      CameraCategory.ALL, CameraCategory.FAVORITES -> emptyList()
-      else -> roadmapConcepts.filter { it.category == category }
+  fun plannedForCategory(
+    category: CameraCategory,
+    query: String = "",
+  ): List<PlannedCameraEntry> {
+    val base =
+      when (category) {
+        CameraCategory.ALL -> plannedEntries
+        CameraCategory.FAVORITES -> emptyList()
+        else -> plannedEntries.filter { it.category == category }
+      }
+    val q = query.trim()
+    if (q.isEmpty()) return base
+    return base.filter { entry ->
+      entry.workingTitle.contains(q, ignoreCase = true) ||
+        entry.referenceLabel.contains(q, ignoreCase = true) ||
+        entry.shortSubtitle.contains(q, ignoreCase = true) ||
+        entry.category.title.contains(q, ignoreCase = true)
     }
+  }
 
   fun activeCountForCategory(
     category: CameraCategory,

@@ -50,15 +50,20 @@
 
     <!-- Camera Collection -->
     <string name="collection_title">Camera Collection</string>
-    <string name="collection_subtitle">Virtual cameras paired with genuine SHEER sample frames.</string>
+    <string name="collection_subtitle">%1$d active cameras ready to shoot · %2$d planned.</string>
     <string name="collection_active_badge">ACTIVE</string>
+    <string name="collection_available_badge">AVAILABLE</string>
     <string name="collection_select_action">Use camera</string>
     <string name="collection_active_action">Active camera</string>
     <string name="collection_sample_profile">Sample</string>
     <string name="collection_sample_original">Original</string>
     <string name="collection_sample_caption">Processed with SHEER\'s live imaging engine from the same base frame.</string>
-    <string name="collection_roadmap_heading">Planned concepts</string>
-    <string name="collection_roadmap_disclaimer">Roadmap concepts only — not yet available for capture.</string>
+    <string name="collection_search_placeholder">Search cameras, styles, or references</string>
+    <string name="collection_search_clear">Clear search</string>
+    <string name="collection_no_search_results_title">No matching cameras</string>
+    <string name="collection_no_search_results_body">Try searching by camera name, film style, or category.</string>
+    <string name="collection_planned_heading">Planned cameras</string>
+    <string name="collection_planned_disclaimer">Listed honestly for roadmap transparency — not selectable until their imaging pipelines ship.</string>
     <string name="collection_empty_favorites_title">No favorite cameras yet</string>
     <string name="collection_empty_favorites_body">Tap the heart icon on any camera to pin it here for quick switching.</string>
     <string name="collection_future_category_title">Coming in a future phase</string>

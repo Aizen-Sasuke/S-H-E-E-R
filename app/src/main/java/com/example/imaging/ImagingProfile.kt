@@ -52,6 +52,7 @@ data class ImagingProfileSpec(
   val sharpening: Float = 0.0f,
   val vignette: Float = 0.0f,
   val bloom: Float = 0.0f,
+  val pixelScale: Float = 1.0f,
   val lut: LutGradeSpec? = null,
 ) {
   init {
@@ -70,6 +71,9 @@ data class ImagingProfileSpec(
     require(sharpening in 0.0f..1.0f) { "Sharpening must be in 0.0..1.0 (was $sharpening)" }
     require(vignette in 0.0f..1.0f) { "Vignette must be in 0.0..1.0 (was $vignette)" }
     require(bloom in 0.0f..1.0f) { "Bloom must be in 0.0..1.0 (was $bloom)" }
+    require(pixelScale.isFinite() && pixelScale in 1.0f..8.0f) {
+      "Pixel scale must be in 1.0..8.0 (was $pixelScale)"
+    }
   }
 
   val isIdentity: Boolean
@@ -86,7 +90,8 @@ data class ImagingProfileSpec(
           abs(sensorNoiseAmount) < IDENTITY_EPSILON &&
           abs(sharpening) < IDENTITY_EPSILON &&
           abs(vignette) < IDENTITY_EPSILON &&
-          abs(bloom) < IDENTITY_EPSILON)
+          abs(bloom) < IDENTITY_EPSILON &&
+          abs(pixelScale - 1.0f) < IDENTITY_EPSILON)
 
   companion object {
     private const val IDENTITY_EPSILON = 0.0001f
@@ -99,13 +104,41 @@ object SheerImagingProfiles {
   const val ID_MABEL = "mabel"
   const val ID_FRANKIE = "frankie"
   const val ID_MONO_400 = "sh_02"
+  const val ID_PICO_04 = "pico_04"
+  const val ID_POCKET_C = "pocket_c"
+  const val ID_STREET_28 = "street_28"
+  const val ID_QUICK_400 = "quick_400"
+  const val ID_AMBER_30 = "amber_30"
+  const val ID_MOODY_X = "moody_x"
+  const val ID_SQUARE_600 = "square_600"
+  const val ID_TOY_120 = "toy_120"
 
   const val LUT_ASSET_JUNE = "luts/june.cube"
   const val LUT_ASSET_MABEL = "luts/mabel.cube"
   const val LUT_ASSET_FRANKIE = "luts/frankie.cube"
+  const val LUT_ASSET_PICO_04 = "luts/pico_04.cube"
+  const val LUT_ASSET_POCKET_C = "luts/pocket_c.cube"
+  const val LUT_ASSET_STREET_28 = "luts/street_28.cube"
+  const val LUT_ASSET_QUICK_400 = "luts/quick_400.cube"
+  const val LUT_ASSET_AMBER_30 = "luts/amber_30.cube"
+  const val LUT_ASSET_MOODY_X = "luts/moody_x.cube"
+  const val LUT_ASSET_SQUARE_600 = "luts/square_600.cube"
+  const val LUT_ASSET_TOY_120 = "luts/toy_120.cube"
 
   val ALL_LUT_ASSETS: List<String> =
-    listOf(LUT_ASSET_JUNE, LUT_ASSET_MABEL, LUT_ASSET_FRANKIE)
+    listOf(
+      LUT_ASSET_JUNE,
+      LUT_ASSET_MABEL,
+      LUT_ASSET_FRANKIE,
+      LUT_ASSET_PICO_04,
+      LUT_ASSET_POCKET_C,
+      LUT_ASSET_STREET_28,
+      LUT_ASSET_QUICK_400,
+      LUT_ASSET_AMBER_30,
+      LUT_ASSET_MOODY_X,
+      LUT_ASSET_SQUARE_600,
+      LUT_ASSET_TOY_120,
+    )
 
   @Volatile private var defaultRepository: SheerLutRepository? = null
 
@@ -146,13 +179,6 @@ object SheerImagingProfiles {
       sensorNoiseAmount = 0.022f,
     )
 
-  /**
-   * June — Everyday Daylight Compact:
-   * - 33x33x33 3D LUT encodes warm-neutral daylight balance, sky/foliage separation,
-   *   skin-tone protection, gentle daylight S-curve, and smooth highlight shoulder
-   * - Clean anchored blacks (0.0) and crisp whites (1.0)
-   * - Restrained color vibrancy (1.06) and very fine digital texture (0.008)
-   */
   fun juneProfile(lut: CubeLut): ImagingProfileSpec =
     ImagingProfileSpec(
       id = ID_JUNE,
@@ -166,13 +192,6 @@ object SheerImagingProfiles {
       lut = LutGradeSpec(lut = lut, intensity = 1.0f),
     )
 
-  /**
-   * Mabel — Indoor Snapshot / Direct-Flash Era:
-   * - 33x33x33 3D LUT encodes cool slate-cyan shadow split-tone, flash highlight snap,
-   *   and controlled red/skin gamut compression
-   * - Punchy snapshot contrast (1.18), restrained saturation (0.96), anchored shadow depth (-0.012),
-   *   crisp highlight shoulder (0.45), and subtle sensor texture (0.016)
-   */
   fun mabelProfile(lut: CubeLut): ImagingProfileSpec =
     ImagingProfileSpec(
       id = ID_MABEL,
@@ -186,13 +205,6 @@ object SheerImagingProfiles {
       lut = LutGradeSpec(lut = lut, intensity = 1.0f),
     )
 
-  /**
-   * Frankie — Warm Low-Light / Tungsten Compact:
-   * - 33x33x33 3D LUT encodes warm tungsten amber-ivory midtones, dark-saturation restraint
-   *   for clean charcoal shadows, blue highlight softening, and creamy highlight curve
-   * - Forgiving shadow lift (0.032), soft tungsten highlight roll-off (0.58),
-   *   controlled saturation (0.92), and tactile low-light grain (0.028)
-   */
   fun frankieProfile(lut: CubeLut): ImagingProfileSpec =
     ImagingProfileSpec(
       id = ID_FRANKIE,
@@ -206,11 +218,160 @@ object SheerImagingProfiles {
       lut = LutGradeSpec(lut = lut, intensity = 1.0f),
     )
 
+  /** Pico 04 — Early-2000s low-res flip-phone sensor with pixel block sampling and green-tinted shadows. */
+  fun pico04Profile(lut: CubeLut): ImagingProfileSpec =
+    ImagingProfileSpec(
+      id = ID_PICO_04,
+      displayName = "Pico 04",
+      isProcessingEnabled = true,
+      contrast = 1.14f,
+      saturation = 0.84f,
+      temperature = -0.04f,
+      tint = 0.06f,
+      shadowLift = 0.035f,
+      highlightRollOff = 0.72f,
+      sensorNoiseAmount = 0.045f,
+      vignette = 0.22f,
+      pixelScale = 3.5f,
+      lut = LutGradeSpec(lut = lut, intensity = 1.0f),
+    )
+
+  /** Pocket C — Classic early-2000s flash-ready CCD compact with cool cyan clarity and punchy snap. */
+  fun pocketCProfile(lut: CubeLut): ImagingProfileSpec =
+    ImagingProfileSpec(
+      id = ID_POCKET_C,
+      displayName = "Pocket C",
+      isProcessingEnabled = true,
+      contrast = 1.20f,
+      saturation = 1.12f,
+      temperature = -0.06f,
+      tint = -0.02f,
+      shadowLift = -0.015f,
+      highlightRollOff = 0.30f,
+      sensorNoiseAmount = 0.018f,
+      vignette = 0.14f,
+      lut = LutGradeSpec(lut = lut, intensity = 1.0f),
+    )
+
+  /** Street 28 — Crisp high-contrast street compact with anchored graphite blacks and optical vignette. */
+  fun street28Profile(lut: CubeLut): ImagingProfileSpec =
+    ImagingProfileSpec(
+      id = ID_STREET_28,
+      displayName = "Street 28",
+      isProcessingEnabled = true,
+      contrast = 1.30f,
+      saturation = 1.08f,
+      temperature = -0.02f,
+      tint = -0.01f,
+      shadowLift = -0.028f,
+      highlightRollOff = 0.65f,
+      sensorNoiseAmount = 0.014f,
+      vignette = 0.26f,
+      lut = LutGradeSpec(lut = lut, intensity = 1.0f),
+    )
+
+  /** Quick 400 — Disposable 35mm film with lifted emerald-cyan shadows and warm daylight highlights. */
+  fun quick400Profile(lut: CubeLut): ImagingProfileSpec =
+    ImagingProfileSpec(
+      id = ID_QUICK_400,
+      displayName = "Quick 400",
+      isProcessingEnabled = true,
+      contrast = 1.10f,
+      saturation = 0.94f,
+      temperature = 0.03f,
+      tint = 0.05f,
+      shadowLift = 0.048f,
+      highlightRollOff = 0.68f,
+      sensorNoiseAmount = 0.036f,
+      vignette = 0.24f,
+      bloom = 0.10f,
+      lut = LutGradeSpec(lut = lut, intensity = 1.0f),
+    )
+
+  /** Amber 30 — Warm film simulation with apricot highlights, olive greens, and gentle bloom. */
+  fun amber30Profile(lut: CubeLut): ImagingProfileSpec =
+    ImagingProfileSpec(
+      id = ID_AMBER_30,
+      displayName = "Amber 30",
+      isProcessingEnabled = true,
+      contrast = 1.05f,
+      saturation = 1.02f,
+      temperature = 0.08f,
+      tint = -0.02f,
+      shadowLift = 0.026f,
+      highlightRollOff = 0.80f,
+      sensorNoiseAmount = 0.015f,
+      vignette = 0.10f,
+      bloom = 0.18f,
+      lut = LutGradeSpec(lut = lut, intensity = 1.0f),
+    )
+
+  /** Moody X — Desaturated editorial film with slate-teal shadows and bronze midtones. */
+  fun moodyXProfile(lut: CubeLut): ImagingProfileSpec =
+    ImagingProfileSpec(
+      id = ID_MOODY_X,
+      displayName = "Moody X",
+      isProcessingEnabled = true,
+      contrast = 1.16f,
+      saturation = 0.78f,
+      temperature = -0.05f,
+      tint = 0.02f,
+      shadowLift = 0.018f,
+      highlightRollOff = 0.92f,
+      sensorNoiseAmount = 0.026f,
+      vignette = 0.20f,
+      lut = LutGradeSpec(lut = lut, intensity = 1.0f),
+    )
+
+  /** Square 600 — Instant square print emulsion with matte cream shadows, dreamy bloom, and soft fade. */
+  fun square600Profile(lut: CubeLut): ImagingProfileSpec =
+    ImagingProfileSpec(
+      id = ID_SQUARE_600,
+      displayName = "Square 600",
+      isProcessingEnabled = true,
+      contrast = 0.92f,
+      saturation = 0.86f,
+      temperature = 0.06f,
+      tint = 0.03f,
+      shadowLift = 0.085f,
+      highlightRollOff = 1.10f,
+      sensorNoiseAmount = 0.020f,
+      vignette = 0.28f,
+      bloom = 0.28f,
+      lut = LutGradeSpec(lut = lut, intensity = 1.0f),
+    )
+
+  /** Toy 120 — Medium-format lo-fi toy lens with heavy corner falloff, cross-process tint, and glow. */
+  fun toy120Profile(lut: CubeLut): ImagingProfileSpec =
+    ImagingProfileSpec(
+      id = ID_TOY_120,
+      displayName = "Toy 120",
+      isProcessingEnabled = true,
+      contrast = 1.22f,
+      saturation = 0.90f,
+      temperature = 0.04f,
+      tint = 0.07f,
+      shadowLift = 0.042f,
+      highlightRollOff = 0.85f,
+      sensorNoiseAmount = 0.038f,
+      vignette = 0.58f,
+      bloom = 0.26f,
+      lut = LutGradeSpec(lut = lut, intensity = 1.0f),
+    )
+
   fun lutAssetPathForPresetId(presetId: String): String? =
     when (presetId) {
       ID_JUNE -> LUT_ASSET_JUNE
       ID_MABEL -> LUT_ASSET_MABEL
       ID_FRANKIE -> LUT_ASSET_FRANKIE
+      ID_PICO_04 -> LUT_ASSET_PICO_04
+      ID_POCKET_C -> LUT_ASSET_POCKET_C
+      ID_STREET_28 -> LUT_ASSET_STREET_28
+      ID_QUICK_400 -> LUT_ASSET_QUICK_400
+      ID_AMBER_30 -> LUT_ASSET_AMBER_30
+      ID_MOODY_X -> LUT_ASSET_MOODY_X
+      ID_SQUARE_600 -> LUT_ASSET_SQUARE_600
+      ID_TOY_120 -> LUT_ASSET_TOY_120
       else -> null
     }
 
@@ -219,36 +380,36 @@ object SheerImagingProfiles {
     return lutRepository?.getCached(assetPath) != null
   }
 
+  private fun requireLut(
+    label: String,
+    assetPath: String,
+    lutRepository: SheerLutRepository?,
+  ): CubeLut {
+    val repo =
+      lutRepository
+        ?: throw LutAssetLoadException(
+          "Unable to load $label LUT: LUT asset repository is not initialized.",
+        )
+    return repo.loadLut(assetPath)
+  }
+
   fun forPresetId(
     presetId: String,
     lutRepository: SheerLutRepository? = defaultRepository,
   ): ImagingProfileSpec =
     when (presetId) {
-      ID_JUNE -> {
-        val repo =
-          lutRepository
-            ?: throw LutAssetLoadException(
-              "Unable to load June LUT: LUT asset repository is not initialized.",
-            )
-        juneProfile(repo.loadLut(LUT_ASSET_JUNE))
-      }
-      ID_MABEL -> {
-        val repo =
-          lutRepository
-            ?: throw LutAssetLoadException(
-              "Unable to load Mabel LUT: LUT asset repository is not initialized.",
-            )
-        mabelProfile(repo.loadLut(LUT_ASSET_MABEL))
-      }
-      ID_FRANKIE -> {
-        val repo =
-          lutRepository
-            ?: throw LutAssetLoadException(
-              "Unable to load Frankie LUT: LUT asset repository is not initialized.",
-            )
-        frankieProfile(repo.loadLut(LUT_ASSET_FRANKIE))
-      }
+      ID_JUNE -> juneProfile(requireLut("June", LUT_ASSET_JUNE, lutRepository))
+      ID_MABEL -> mabelProfile(requireLut("Mabel", LUT_ASSET_MABEL, lutRepository))
+      ID_FRANKIE -> frankieProfile(requireLut("Frankie", LUT_ASSET_FRANKIE, lutRepository))
       ID_MONO_400 -> Mono400
+      ID_PICO_04 -> pico04Profile(requireLut("Pico 04", LUT_ASSET_PICO_04, lutRepository))
+      ID_POCKET_C -> pocketCProfile(requireLut("Pocket C", LUT_ASSET_POCKET_C, lutRepository))
+      ID_STREET_28 -> street28Profile(requireLut("Street 28", LUT_ASSET_STREET_28, lutRepository))
+      ID_QUICK_400 -> quick400Profile(requireLut("Quick 400", LUT_ASSET_QUICK_400, lutRepository))
+      ID_AMBER_30 -> amber30Profile(requireLut("Amber 30", LUT_ASSET_AMBER_30, lutRepository))
+      ID_MOODY_X -> moodyXProfile(requireLut("Moody X", LUT_ASSET_MOODY_X, lutRepository))
+      ID_SQUARE_600 -> square600Profile(requireLut("Square 600", LUT_ASSET_SQUARE_600, lutRepository))
+      ID_TOY_120 -> toy120Profile(requireLut("Toy 120", LUT_ASSET_TOY_120, lutRepository))
       else -> Neutral.copy(id = presetId)
     }
 }

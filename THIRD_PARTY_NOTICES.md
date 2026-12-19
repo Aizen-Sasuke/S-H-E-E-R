@@ -37,8 +37,10 @@ for its 3D Look-Up Table (`.cube`) color-grading engine.
   - No proprietary assets, LUTs, logos, brand names, or source code from commercial camera apps are included in SHEER.
 - **Original Bundled Camera & Sample Drawables:**
   - `app/src/main/res/drawable/img_cam_{june,mabel,frankie,mono}.jpg` are original, unbranded fictional camera-body renders created specifically for SHEER (zero trademarks or logos).
+  - `app/src/main/res/drawable/img_cam_{pico_04,pocket_c,street_28,quick_400,amber_30,moody_x,square_600,toy_120}.jpg` are original, unbranded procedural studio camera-body illustrations rendered specifically for SHEER (zero trademarks or logos).
   - `app/src/main/res/drawable/img_sample_original.jpg` is an original ungraded daylight reference image.
-  - `app/src/main/res/drawable/img_sample_{june,mabel,frankie,mono}.jpg` are deterministically generated from `img_sample_original.jpg` using SHEER's own `.cube` LUT files (`app/src/main/assets/luts/*.cube`) and `SheerToneMath` equations.
+  - `app/src/main/assets/luts/*.cube` (11 total: `june`, `mabel`, `frankie`, `pico_04`, `pocket_c`, `street_28`, `quick_400`, `amber_30`, `moody_x`, `square_600`, `toy_120`) are original 33³ IRIDAS `.cube` LUTs authored specifically for SHEER.
+  - `app/src/main/res/drawable/img_sample_{june,mabel,frankie,mono,pico_04,pocket_c,street_28,quick_400,amber_30,moody_x,square_600,toy_120}.jpg` are deterministically generated from `img_sample_original.jpg` using SHEER's own `.cube` LUT files and `SheerToneMath` equations.
 - **Bundled Typeface:** Manrope (SIL Open Font License 1.1).
 
 ---

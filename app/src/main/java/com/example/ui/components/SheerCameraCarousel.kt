@@ -111,8 +111,12 @@ fun SheerCameraCarousel(
     val availableWidth = maxWidth
     val cardWidth =
       remember(availableWidth, presets.size) {
-        val candidate = ((availableWidth - 16.dp - spacing * (presets.size - 1)) / presets.size)
-        candidate.coerceIn(82.dp, 118.dp)
+        if (presets.size <= 4) {
+          val candidate = ((availableWidth - 16.dp - spacing * (presets.size - 1)) / presets.size)
+          candidate.coerceIn(82.dp, 118.dp)
+        } else {
+          ((availableWidth - 28.dp) / 3.4f).coerceIn(84.dp, 106.dp)
+        }
       }
 
     LazyRow(

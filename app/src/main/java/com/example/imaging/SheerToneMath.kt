@@ -52,6 +52,38 @@ object SheerToneMath {
     return frac * 2.0f - 1.0f
   }
 
+  fun applyWhiteBalance(
+    r: Float,
+    g: Float,
+    b: Float,
+    temperature: Float,
+    tint: Float,
+    outRgb: FloatArray,
+  ) {
+    val rr = (r + temperature * 0.14f).coerceIn(0f, 1f)
+    val gg = (g + tint * 0.10f).coerceIn(0f, 1f)
+    val bb = (b - temperature * 0.14f).coerceIn(0f, 1f)
+    outRgb[0] = rr
+    outRgb[1] = gg
+    outRgb[2] = bb
+  }
+
+  fun computeVignetteFactor(
+    x: Int,
+    y: Int,
+    width: Int,
+    height: Int,
+    strength: Float,
+  ): Float {
+    if (strength <= 0.0001f || width <= 1 || height <= 1) return 1.0f
+    val nx = (x.toFloat() / (width - 1).toFloat()) * 2.0f - 1.0f
+    val ny = (y.toFloat() / (height - 1).toFloat()) * 2.0f - 1.0f
+    val distSq = nx * nx + ny * ny
+    val edge = ((distSq - 0.18f) / 1.82f).coerceIn(0f, 1f)
+    val falloff = edge * edge * (3.0f - 2.0f * edge)
+    return (1.0f - strength * 0.78f * falloff).coerceIn(0.18f, 1.0f)
+  }
+
   fun processRgbNormalized(
     r: Float,
     g: Float,
@@ -59,9 +91,11 @@ object SheerToneMath {
     x: Int,
     y: Int,
     spec: ImagingProfileSpec,
+    imageWidth: Int = 0,
+    imageHeight: Int = 0,
   ): Triple<Float, Float, Float> {
     val out = FloatArray(3)
-    processRgbInto(r, g, b, x, y, spec, out)
+    processRgbInto(r, g, b, x, y, spec, out, imageWidth, imageHeight)
     return Triple(out[0], out[1], out[2])
   }
 
@@ -73,6 +107,8 @@ object SheerToneMath {
     y: Int,
     spec: ImagingProfileSpec,
     outRgb: FloatArray,
+    imageWidth: Int = 0,
+    imageHeight: Int = 0,
   ) {
     var curR = r.coerceIn(0f, 1f)
     var curG = g.coerceIn(0f, 1f)
@@ -100,6 +136,13 @@ object SheerToneMath {
       }
     }
 
+    if (abs(spec.temperature) >= 0.0001f || abs(spec.tint) >= 0.0001f) {
+      applyWhiteBalance(curR, curG, curB, spec.temperature, spec.tint, outRgb)
+      curR = outRgb[0]
+      curG = outRgb[1]
+      curB = outRgb[2]
+    }
+
     val mono = spec.monochrome
     if (mono != null) {
       val (wR, wG, wB) = mono.normalized()
@@ -111,6 +154,13 @@ object SheerToneMath {
           shadowLift = spec.shadowLift,
           highlightRollOff = spec.highlightRollOff,
         )
+      if (spec.bloom > 0.0001f) {
+        val hiMask = ((tone - 0.62f) / 0.38f).coerceIn(0f, 1f)
+        tone = (tone + hiMask * hiMask * spec.bloom * 0.22f).coerceIn(0f, 1f)
+      }
+      if (spec.vignette > 0.0001f) {
+        tone = (tone * computeVignetteFactor(x, y, imageWidth, imageHeight, spec.vignette)).coerceIn(0f, 1f)
+      }
       if (spec.sensorNoiseAmount > 0f) {
         val midtoneEnvelope = 0.30f + 0.70f * (1.0f - abs(2.0f * tone - 1.0f))
         val blackWhiteGuard = (tone * 8.0f).coerceAtMost(1f) * ((1.0f - tone) * 8.0f).coerceAtMost(1f)
@@ -156,6 +206,23 @@ object SheerToneMath {
       }
     }
 
+    if (spec.bloom > 0.0001f) {
+      val hiLuma = (0.2126f * curR + 0.7152f * curG + 0.0722f * curB).coerceIn(0f, 1f)
+      val hiMask = ((hiLuma - 0.62f) / 0.38f).coerceIn(0f, 1f)
+      val lift = hiMask * hiMask * spec.bloom * 0.22f
+      // Warm cream halation-tinted highlight lift
+      curR = (curR + lift * 1.08f).coerceIn(0f, 1f)
+      curG = (curG + lift * 0.98f).coerceIn(0f, 1f)
+      curB = (curB + lift * 0.86f).coerceIn(0f, 1f)
+    }
+
+    if (spec.vignette > 0.0001f) {
+      val vig = computeVignetteFactor(x, y, imageWidth, imageHeight, spec.vignette)
+      curR = (curR * vig).coerceIn(0f, 1f)
+      curG = (curG * vig).coerceIn(0f, 1f)
+      curB = (curB * vig).coerceIn(0f, 1f)
+    }
+
     if (spec.sensorNoiseAmount > 0f) {
       val luma = (0.2126f * curR + 0.7152f * curG + 0.0722f * curB).coerceIn(0f, 1f)
       val midtoneEnvelope = 0.30f + 0.70f * (1.0f - abs(2.0f * luma - 1.0f))
@@ -177,6 +244,8 @@ object SheerToneMath {
     y: Int,
     spec: ImagingProfileSpec,
     scratchRgb: FloatArray = FloatArray(3),
+    imageWidth: Int = 0,
+    imageHeight: Int = 0,
   ): Int {
     if (spec.isIdentity) return argb
     val a = (argb ushr 24) and 0xFF
@@ -184,7 +253,7 @@ object SheerToneMath {
     val g = ((argb ushr 8) and 0xFF) / 255.0f
     val b = (argb and 0xFF) / 255.0f
 
-    processRgbInto(r, g, b, x, y, spec, scratchRgb)
+    processRgbInto(r, g, b, x, y, spec, scratchRgb, imageWidth, imageHeight)
     val ir = (scratchRgb[0] * 255.0f + 0.5f).toInt().coerceIn(0, 255)
     val ig = (scratchRgb[1] * 255.0f + 0.5f).toInt().coerceIn(0, 255)
     val ib = (scratchRgb[2] * 255.0f + 0.5f).toInt().coerceIn(0, 255)

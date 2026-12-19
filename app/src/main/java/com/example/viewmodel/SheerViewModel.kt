@@ -155,7 +155,9 @@ class SheerViewModel internal constructor(
         applyPresetProfile(initialPreset)
       }
       launch(Dispatchers.IO) {
-        runCatching { lutRepository.preload(SheerImagingProfiles.ALL_LUT_ASSETS) }
+        SheerImagingProfiles.lutAssetPathForPresetId(initialPreset)?.let { path ->
+          runCatching { lutRepository.loadLut(path) }
+        }
       }
       launch(Dispatchers.IO) {
         shutterSoundPlayer.preload()

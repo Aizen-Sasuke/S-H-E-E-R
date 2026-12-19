@@ -48,7 +48,7 @@ class SheerCameraCarouselUiTest {
   @get:Rule val composeTestRule = createComposeRule()
 
   @Test
-  fun `carousel displays all four real profiles and updates selected state on tap`() {
+  fun `carousel displays all twelve real profiles and updates selected state on tap`() {
     var selectedId by mutableStateOf("june")
 
     composeTestRule.setContent {

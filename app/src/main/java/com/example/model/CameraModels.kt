@@ -107,11 +107,101 @@ object SheerPresets {
         grainLabel = "Medium",
         toneLabel = "Monochrome",
       ),
+      CameraPreset(
+        id = "pico_04",
+        code = "PICO-04",
+        name = "Pico 04",
+        subtitle = "Lo-res mobile CCD",
+        filmNote =
+          "Early-2000s pocket mobile sensor with deliberate pixel softness, green shadow tint, and gritty grain.",
+        recommendedAspect = AspectRatioOption.RATIO_4_3,
+        grainLabel = "Heavy",
+        toneLabel = "Lo-Res",
+      ),
+      CameraPreset(
+        id = "pocket_c",
+        code = "PKT-C",
+        name = "Pocket C",
+        subtitle = "Classic flash CCD",
+        filmNote =
+          "Crisp early-2000s CCD clarity with cool-cyan highlights, punchy saturation, and tight optical vignette.",
+        recommendedAspect = AspectRatioOption.RATIO_4_3,
+        grainLabel = "Subtle",
+        toneLabel = "CCD",
+      ),
+      CameraPreset(
+        id = "street_28",
+        code = "STR-28",
+        name = "Street 28",
+        subtitle = "High-contrast street",
+        filmNote =
+          "Positive-film street compact punch with deep graphite shadows, crisp micro-contrast, and subtle corner falloff.",
+        recommendedAspect = AspectRatioOption.RATIO_4_3,
+        grainLabel = "Fine",
+        toneLabel = "Street",
+      ),
+      CameraPreset(
+        id = "quick_400",
+        code = "QCK-400",
+        name = "Quick 400",
+        subtitle = "Disposable 35mm",
+        filmNote =
+          "Single-use daylight/flash emulsion with lifted emerald-cyan shadows, warm highlights, and tactile grain.",
+        recommendedAspect = AspectRatioOption.RATIO_4_3,
+        grainLabel = "Pronounced",
+        toneLabel = "Disposable",
+      ),
+      CameraPreset(
+        id = "amber_30",
+        code = "AMB-30",
+        name = "Amber 30",
+        subtitle = "Warm film simulation",
+        filmNote =
+          "Golden-apricot highlight glow, muted olive greens, smooth shadow roll-off, and gentle bloom.",
+        recommendedAspect = AspectRatioOption.RATIO_4_3,
+        grainLabel = "Fine",
+        toneLabel = "Warm Film",
+      ),
+      CameraPreset(
+        id = "moody_x",
+        code = "MDY-X",
+        name = "Moody X",
+        subtitle = "Desaturated editorial",
+        filmNote =
+          "Restrained editorial emulsion with slate-teal shadows, bronze midtones, and compressed highlight contrast.",
+        recommendedAspect = AspectRatioOption.RATIO_4_3,
+        grainLabel = "Medium",
+        toneLabel = "Moody",
+      ),
+      CameraPreset(
+        id = "square_600",
+        code = "SQ-600",
+        name = "Square 600",
+        subtitle = "Instant square print",
+        filmNote =
+          "Classic square instant chemistry with matte cream lifted shadows, warm glow, and soft corner fade.",
+        recommendedAspect = AspectRatioOption.RATIO_1_1,
+        grainLabel = "Soft",
+        toneLabel = "Instant",
+      ),
+      CameraPreset(
+        id = "toy_120",
+        code = "TOY-120",
+        name = "Toy 120",
+        subtitle = "Medium-format lo-fi",
+        filmNote =
+          "Plastic-lens square toy camera with strong radial vignette, cross-process tint, and dreamy bloom.",
+        recommendedAspect = AspectRatioOption.RATIO_1_1,
+        grainLabel = "Pronounced",
+        toneLabel = "Lo-Fi",
+      ),
     )
+
+  private val validIds: Set<String> = all.map { it.id }.toSet()
 
   fun normalizePresetId(id: String?): String =
     when (id) {
-      "june", "mabel", "frankie", "sh_02" -> id
+      in validIds -> id!!
       "sh_01" -> "june"
       "sh_03" -> "frankie"
       else -> all.first().id

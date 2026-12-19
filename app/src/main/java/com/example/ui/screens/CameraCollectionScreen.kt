@@ -32,12 +32,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -66,7 +70,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.CameraCategory
 import com.example.model.CameraPreset
-import com.example.model.CameraRoadmapConcept
+import com.example.model.PlannedCameraEntry
 import com.example.model.SheerCameraCatalog
 import com.example.model.VirtualCamera
 import com.example.ui.components.SheerMonogramIcon
@@ -84,15 +88,16 @@ fun CameraCollectionScreen(
 ) {
   var activeCategory by rememberSaveable { mutableStateOf(CameraCategory.ALL) }
   var previewCameraId by rememberSaveable(selectedPresetId) { mutableStateOf(selectedPresetId) }
+  var searchQuery by rememberSaveable { mutableStateOf("") }
   var showOriginalSample by rememberSaveable { mutableStateOf(false) }
 
   val filteredCameras =
-    remember(activeCategory, favoriteCameraIds) {
-      SheerCameraCatalog.camerasForCategory(activeCategory, favoriteCameraIds)
+    remember(activeCategory, favoriteCameraIds, searchQuery) {
+      SheerCameraCatalog.camerasForCategory(activeCategory, favoriteCameraIds, searchQuery)
     }
-  val roadmapConcepts =
-    remember(activeCategory) {
-      SheerCameraCatalog.roadmapForCategory(activeCategory)
+  val filteredPlanned =
+    remember(activeCategory, searchQuery) {
+      SheerCameraCatalog.plannedForCategory(activeCategory, searchQuery)
     }
 
   val featuredCamera =
@@ -101,6 +106,8 @@ fun CameraCollectionScreen(
         ?: filteredCameras.firstOrNull { it.id == selectedPresetId }
         ?: filteredCameras.firstOrNull()
     }
+
+  val isSearching = searchQuery.isNotBlank()
 
   SheerTheme(ivorySurface = false) {
     Scaffold(
@@ -153,16 +160,33 @@ fun CameraCollectionScreen(
             .testTag("collection_preset_list"),
         contentPadding =
           PaddingValues(
-            vertical = SheerTheme.spacing.dp12,
+            vertical = SheerTheme.spacing.dp8,
           ),
-        verticalArrangement = Arrangement.spacedBy(SheerTheme.spacing.dp16),
+        verticalArrangement = Arrangement.spacedBy(SheerTheme.spacing.dp12),
         horizontalAlignment = Alignment.CenterHorizontally,
       ) {
         item(key = "subtitle") {
           Text(
-            text = stringResource(R.string.collection_subtitle),
+            text =
+              stringResource(
+                R.string.collection_subtitle,
+                SheerCameraCatalog.cameras.size,
+                SheerCameraCatalog.plannedEntries.size,
+              ),
             style = SheerTheme.typography.body,
             color = SheerTheme.palette.onSurfaceSecondary,
+            modifier =
+              Modifier
+                .fillMaxWidth()
+                .widthIn(max = 640.dp)
+                .padding(horizontal = SheerTheme.spacing.screenHorizontal),
+          )
+        }
+
+        item(key = "search") {
+          CollectionSearchBar(
+            query = searchQuery,
+            onQueryChange = { searchQuery = it },
             modifier =
               Modifier
                 .fillMaxWidth()
@@ -211,7 +235,7 @@ fun CameraCollectionScreen(
               verticalAlignment = Alignment.CenterVertically,
             ) {
               Text(
-                text = activeCategory.title.uppercase(),
+                text = "${activeCategory.title.uppercase()} · ${stringResource(R.string.collection_available_badge)}",
                 style = SheerTheme.typography.metadata,
                 color = SheerColors.Champagne,
               )
@@ -242,6 +266,19 @@ fun CameraCollectionScreen(
                   .padding(horizontal = SheerTheme.spacing.screenHorizontal),
             )
           }
+        } else if (isSearching && filteredPlanned.isEmpty()) {
+          item(key = "empty_search") {
+            EmptyCollectionState(
+              title = stringResource(R.string.collection_no_search_results_title),
+              body = stringResource(R.string.collection_no_search_results_body),
+              testTag = "collection_empty_search",
+              modifier =
+                Modifier
+                  .fillMaxWidth()
+                  .widthIn(max = 640.dp)
+                  .padding(horizontal = SheerTheme.spacing.screenHorizontal),
+            )
+          }
         } else if (activeCategory == CameraCategory.FAVORITES) {
           item(key = "empty_favorites") {
             EmptyCollectionState(
@@ -255,7 +292,7 @@ fun CameraCollectionScreen(
                   .padding(horizontal = SheerTheme.spacing.screenHorizontal),
             )
           }
-        } else {
+        } else if (activeCategory.isFuture) {
           item(key = "future_category_notice") {
             EmptyCollectionState(
               title = stringResource(R.string.collection_future_category_title),
@@ -270,10 +307,46 @@ fun CameraCollectionScreen(
           }
         }
 
-        if (roadmapConcepts.isNotEmpty()) {
-          item(key = "roadmap_section") {
-            RoadmapConceptsSection(
-              concepts = roadmapConcepts,
+        if (filteredPlanned.isNotEmpty()) {
+          item(key = "planned_header") {
+            Column(
+              modifier =
+                Modifier
+                  .fillMaxWidth()
+                  .widthIn(max = 640.dp)
+                  .padding(horizontal = SheerTheme.spacing.screenHorizontal)
+                  .testTag("collection_roadmap_section"),
+              verticalArrangement = Arrangement.spacedBy(SheerTheme.spacing.dp4),
+            ) {
+              HorizontalDivider(thickness = 0.5.dp, color = SheerColors.Slate.copy(alpha = 0.65f))
+              Spacer(modifier = Modifier.height(SheerTheme.spacing.dp4))
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(
+                  text = stringResource(R.string.collection_planned_heading).uppercase(),
+                  style = SheerTheme.typography.metadata,
+                  color = SheerColors.MutedGrey,
+                )
+                Text(
+                  text = "${filteredPlanned.size} planned",
+                  style = SheerTheme.typography.metadata,
+                  color = SheerColors.MutedGrey,
+                )
+              }
+              Text(
+                text = stringResource(R.string.collection_planned_disclaimer),
+                style = SheerTheme.typography.metadata,
+                color = SheerColors.MutedGrey.copy(alpha = 0.78f),
+              )
+            }
+          }
+
+          items(filteredPlanned, key = { it.id }) { entry ->
+            PlannedCameraCard(
+              entry = entry,
               modifier =
                 Modifier
                   .fillMaxWidth()
@@ -285,6 +358,62 @@ fun CameraCollectionScreen(
       }
     }
   }
+}
+
+@Composable
+private fun CollectionSearchBar(
+  query: String,
+  onQueryChange: (String) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  OutlinedTextField(
+    value = query,
+    onValueChange = onQueryChange,
+    singleLine = true,
+    textStyle = SheerTheme.typography.body,
+    placeholder = {
+      Text(
+        text = stringResource(R.string.collection_search_placeholder),
+        style = SheerTheme.typography.body,
+        color = SheerColors.MutedGrey,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    },
+    leadingIcon = {
+      Icon(
+        imageVector = Icons.Outlined.Search,
+        contentDescription = null,
+        tint = SheerColors.MutedGrey,
+      )
+    },
+    trailingIcon = {
+      if (query.isNotEmpty()) {
+        IconButton(
+          onClick = { onQueryChange("") },
+          modifier = Modifier.testTag("collection_search_clear"),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.Close,
+            contentDescription = stringResource(R.string.collection_search_clear),
+            tint = SheerColors.IvoryShade,
+          )
+        }
+      }
+    },
+    shape = SheerTheme.radius.smallShape,
+    colors =
+      OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = SheerColors.PrimaryGraphite,
+        unfocusedContainerColor = SheerColors.PrimaryGraphite,
+        focusedBorderColor = SheerColors.Champagne,
+        unfocusedBorderColor = SheerColors.Slate,
+        focusedTextColor = SheerColors.WarmIvory,
+        unfocusedTextColor = SheerColors.WarmIvory,
+        cursorColor = SheerColors.Champagne,
+      ),
+    modifier = modifier.testTag("collection_search_input"),
+  )
 }
 
 @Composable
@@ -344,9 +473,15 @@ private fun CategoryFilterStrip(
             color = chipText,
             maxLines = 1,
           )
-          if (!category.isFuture && activeCount > 0) {
+          val countText =
+            when {
+              category.isFuture -> "Soon"
+              activeCount > 0 -> activeCount.toString()
+              else -> null
+            }
+          if (countText != null) {
             Text(
-              text = activeCount.toString(),
+              text = countText,
               style = SheerTheme.typography.metadata,
               color =
                 if (selected) SheerColors.DeepGraphite.copy(alpha = 0.72f)
@@ -395,18 +530,22 @@ private fun FeaturedCameraHeroCard(
             style = SheerTheme.typography.metadata,
             color = SheerColors.Champagne,
           )
-          if (isActiveInCamera) {
-            Surface(
-              shape = SheerTheme.radius.smallShape,
-              color = SheerColors.Champagne.copy(alpha = 0.16f),
-            ) {
-              Text(
-                text = stringResource(R.string.collection_active_badge),
-                style = SheerTheme.typography.metadata,
-                color = SheerColors.Champagne,
-                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-              )
-            }
+          Surface(
+            shape = SheerTheme.radius.smallShape,
+            color =
+              if (isActiveInCamera) SheerColors.Champagne.copy(alpha = 0.18f)
+              else SheerColors.Success.copy(alpha = 0.16f),
+          ) {
+            Text(
+              text =
+                stringResource(
+                  if (isActiveInCamera) R.string.collection_active_badge
+                  else R.string.collection_available_badge,
+                ),
+              style = SheerTheme.typography.metadata,
+              color = if (isActiveInCamera) SheerColors.Champagne else SheerColors.Success,
+              modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+            )
           }
         }
 
@@ -432,10 +571,23 @@ private fun FeaturedCameraHeroCard(
         val stackVertically = maxWidth < 340.dp
         if (stackVertically) {
           Column(verticalArrangement = Arrangement.spacedBy(SheerTheme.spacing.dp12)) {
-            HeroVisualPair(
+            Image(
+              painter = painterResource(id = camera.cameraBodyRes),
+              contentDescription = stringResource(R.string.cd_camera_body_image, camera.displayName),
+              contentScale = ContentScale.Crop,
+              modifier =
+                Modifier
+                  .fillMaxWidth()
+                  .aspectRatio(1.4f)
+                  .clip(SheerTheme.radius.smallShape)
+                  .background(SheerColors.DeepGraphite)
+                  .border(0.75.dp, SheerColors.Slate, SheerTheme.radius.smallShape),
+            )
+            SampleFramePreview(
               camera = camera,
-              showOriginalSample = showOriginalSample,
-              onToggleSampleOriginal = onToggleSampleOriginal,
+              showOriginal = showOriginalSample,
+              onToggle = onToggleSampleOriginal,
+              modifier = Modifier.fillMaxWidth(),
             )
           }
         } else {
@@ -482,7 +634,7 @@ private fun FeaturedCameraHeroCard(
         color = SheerColors.WarmIvory,
       )
       Text(
-        text = camera.shortSubtitle,
+        text = "${camera.shortSubtitle} · Ref: ${camera.referenceLabel}",
         style = SheerTheme.typography.label,
         color = SheerColors.Champagne,
       )
@@ -541,32 +693,6 @@ private fun FeaturedCameraHeroCard(
       }
     }
   }
-}
-
-@Composable
-private fun HeroVisualPair(
-  camera: VirtualCamera,
-  showOriginalSample: Boolean,
-  onToggleSampleOriginal: () -> Unit,
-) {
-  Image(
-    painter = painterResource(id = camera.cameraBodyRes),
-    contentDescription = stringResource(R.string.cd_camera_body_image, camera.displayName),
-    contentScale = ContentScale.Crop,
-    modifier =
-      Modifier
-        .fillMaxWidth()
-        .aspectRatio(1.4f)
-        .clip(SheerTheme.radius.smallShape)
-        .background(SheerColors.DeepGraphite)
-        .border(0.75.dp, SheerColors.Slate, SheerTheme.radius.smallShape),
-  )
-  SampleFramePreview(
-    camera = camera,
-    showOriginal = showOriginalSample,
-    onToggle = onToggleSampleOriginal,
-    modifier = Modifier.fillMaxWidth(),
-  )
 }
 
 @Composable
@@ -653,7 +779,6 @@ private fun CameraShelfCard(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      // Recognizable camera body paired with small sample frame swatch.
       Box(
         modifier =
           Modifier
@@ -700,13 +825,13 @@ private fun CameraShelfCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
-          if (isActiveInCamera) {
-            Text(
-              text = "• ${stringResource(R.string.collection_active_badge)}",
-              style = SheerTheme.typography.metadata,
-              color = SheerColors.Champagne,
-            )
-          }
+          Text(
+            text =
+              if (isActiveInCamera) "• ${stringResource(R.string.collection_active_badge)}"
+              else "• ${stringResource(R.string.collection_available_badge)}",
+            style = SheerTheme.typography.metadata,
+            color = if (isActiveInCamera) SheerColors.Champagne else SheerColors.Success,
+          )
         }
         Text(
           text = camera.shortSubtitle,
@@ -715,9 +840,9 @@ private fun CameraShelfCard(
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
-        Spacer(modifier = Modifier.height(4.dp))
+        Spacer(modifier = Modifier.height(3.dp))
         Text(
-          text = camera.capabilities.sensorSummary,
+          text = "${camera.capabilities.sensorSummary} · Ref: ${camera.referenceLabel}",
           style = SheerTheme.typography.metadata,
           color = SheerColors.MutedGrey,
           maxLines = 1,
@@ -739,6 +864,55 @@ private fun CameraShelfCard(
           tint = if (isFavorite) SheerColors.Champagne else SheerColors.MutedGrey,
         )
       }
+    }
+  }
+}
+
+/**
+ * Strictly non-interactive card representing a planned or out-of-scope reference entry.
+ * Users can read its category and reason for being planned, but cannot select or shoot with it.
+ */
+@Composable
+private fun PlannedCameraCard(
+  entry: PlannedCameraEntry,
+  modifier: Modifier = Modifier,
+) {
+  Surface(
+    shape = SheerTheme.radius.smallShape,
+    color = Color.Transparent,
+    border = BorderStroke(0.75.dp, SheerColors.Slate.copy(alpha = 0.55f)),
+    modifier = modifier.testTag("collection_planned_card_${entry.id}"),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+      verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          text = entry.workingTitle,
+          style = SheerTheme.typography.label,
+          color = SheerColors.IvoryShade.copy(alpha = 0.82f),
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        CameraSpecPill(text = entry.statusLabel)
+      }
+      Text(
+        text = "${entry.shortSubtitle} · ${entry.category.title} · Ref: ${entry.referenceLabel}",
+        style = SheerTheme.typography.metadata,
+        color = SheerColors.Champagne.copy(alpha = 0.65f),
+      )
+      Text(
+        text = entry.plannedReason,
+        style = SheerTheme.typography.metadata,
+        color = SheerColors.MutedGrey,
+      )
     }
   }
 }
@@ -770,60 +944,6 @@ private fun EmptyCollectionState(
         style = SheerTheme.typography.body,
         color = SheerColors.MutedGrey,
       )
-    }
-  }
-}
-
-@Composable
-private fun RoadmapConceptsSection(
-  concepts: List<CameraRoadmapConcept>,
-  modifier: Modifier = Modifier,
-) {
-  Column(
-    modifier = modifier.testTag("collection_roadmap_section"),
-    verticalArrangement = Arrangement.spacedBy(SheerTheme.spacing.dp8),
-  ) {
-    HorizontalDivider(thickness = 0.5.dp, color = SheerColors.Slate.copy(alpha = 0.65f))
-    Spacer(modifier = Modifier.height(SheerTheme.spacing.dp4))
-    Text(
-      text = stringResource(R.string.collection_roadmap_heading).uppercase(),
-      style = SheerTheme.typography.metadata,
-      color = SheerColors.MutedGrey,
-    )
-    Text(
-      text = stringResource(R.string.collection_roadmap_disclaimer),
-      style = SheerTheme.typography.metadata,
-      color = SheerColors.MutedGrey.copy(alpha = 0.78f),
-    )
-
-    concepts.forEach { concept ->
-      Surface(
-        shape = SheerTheme.radius.smallShape,
-        color = Color.Transparent,
-        border = BorderStroke(0.75.dp, SheerColors.Slate.copy(alpha = 0.55f)),
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Row(
-          modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Column(modifier = Modifier.weight(1f)) {
-            Text(
-              text = concept.workingTitle,
-              style = SheerTheme.typography.label,
-              color = SheerColors.IvoryShade.copy(alpha = 0.78f),
-            )
-            Text(
-              text = concept.styleNote,
-              style = SheerTheme.typography.metadata,
-              color = SheerColors.MutedGrey,
-            )
-          }
-          Spacer(modifier = Modifier.width(8.dp))
-          CameraSpecPill(text = concept.statusLabel)
-        }
-      }
     }
   }
 }

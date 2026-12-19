@@ -3,6 +3,7 @@ package com.example
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasTestTag
@@ -11,7 +12,9 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import com.example.model.SheerPresets
 import com.example.ui.components.SheerCameraCarousel
 import com.example.ui.screens.CameraCollectionScreen
@@ -44,11 +47,18 @@ class SheerCameraCollectionUiTest {
 
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("collection_featured_card_june").assertIsDisplayed()
-    composeTestRule.onNodeWithContentDescription("Sample photograph captured through June imaging profile").assertIsDisplayed()
+    composeTestRule
+      .onNodeWithTag("collection_sample_toggle_june")
+      .performScrollTo()
+    composeTestRule
+      .onNodeWithContentDescription("Sample photograph captured through June imaging profile")
+      .assertIsDisplayed()
 
     composeTestRule.onNodeWithTag("collection_sample_toggle_june").performClick()
     composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithContentDescription("Unprocessed base reference photograph").assertIsDisplayed()
+    composeTestRule
+      .onNodeWithContentDescription("Unprocessed base reference photograph")
+      .assertIsDisplayed()
   }
 
   @Test
@@ -86,7 +96,7 @@ class SheerCameraCollectionUiTest {
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("collection_featured_card_june").assertIsDisplayed()
 
-    // Future category shows honest notice and roadmap without fake active cameras
+    // Future category shows honest notice and non-selectable planned cards
     composeTestRule
       .onNodeWithTag("collection_category_strip")
       .performScrollToNode(hasTestTag("collection_category_video"))
@@ -97,10 +107,67 @@ class SheerCameraCollectionUiTest {
       .onNodeWithTag("collection_preset_list")
       .performScrollToNode(hasTestTag("collection_roadmap_section"))
     composeTestRule.onNodeWithTag("collection_roadmap_section").assertIsDisplayed()
+    composeTestRule
+      .onNodeWithTag("collection_preset_list")
+      .performScrollToNode(hasTestTag("collection_planned_card_planned_vhs"))
+    composeTestRule
+      .onNodeWithTag("collection_planned_card_planned_vhs")
+      .assertIsDisplayed()
+      .assertHasNoClickAction()
   }
 
   @Test
-  fun `camera carousel displays real camera cards with selection semantics and callbacks`() {
+  fun `search filters active cameras and planned entries with honest non-clickable planned cards`() {
+    composeTestRule.setContent {
+      CameraCollectionScreen(
+        selectedPresetId = "june",
+        favoriteCameraIds = emptySet(),
+        onToggleFavoriteCamera = {},
+        onSelectPreset = {},
+        onNavigateBack = {},
+      )
+    }
+
+    composeTestRule.waitForIdle()
+
+    // Search active camera by reference label
+    composeTestRule.onNodeWithTag("collection_search_input").performTextInput("Nokia")
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("collection_featured_card_pico_04").assertIsDisplayed()
+    composeTestRule
+      .onNodeWithTag("collection_use_camera_button")
+      .performScrollTo()
+      .assertIsDisplayed()
+
+    // Clear and search planned video entry
+    composeTestRule.onNodeWithTag("collection_search_clear").performScrollTo().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("collection_search_input").performTextInput("VHS")
+    composeTestRule.waitForIdle()
+    composeTestRule
+      .onNodeWithTag("collection_preset_list")
+      .performScrollToNode(hasTestTag("collection_planned_card_planned_vhs"))
+    composeTestRule
+      .onNodeWithTag("collection_planned_card_planned_vhs")
+      .assertIsDisplayed()
+      .assertHasNoClickAction()
+    composeTestRule.onNodeWithTag("collection_use_camera_button").assertDoesNotExist()
+
+    // Clear and search unmatched query
+    composeTestRule.onNodeWithTag("collection_search_clear").performScrollTo().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("collection_search_input").performTextInput("zzzz")
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("collection_empty_search").assertIsDisplayed()
+
+    // Clear restores default list
+    composeTestRule.onNodeWithTag("collection_search_clear").performScrollTo().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("collection_featured_card_june").assertIsDisplayed()
+  }
+
+  @Test
+  fun `camera carousel displays real camera cards with scrolling, selection semantics, and callbacks`() {
     var selectedId by mutableStateOf("june")
     composeTestRule.setContent {
       SheerTheme {
@@ -120,6 +187,19 @@ class SheerCameraCollectionUiTest {
     composeTestRule.waitForIdle()
     assertEquals("frankie", selectedId)
     composeTestRule.onNodeWithTag("preset_chip_frankie").assertIsSelected()
+
+    // Scroll to later expansion profiles and Mono 400
+    composeTestRule
+      .onNodeWithTag("preset_selector")
+      .performScrollToNode(hasTestTag("preset_chip_sh_02"))
     composeTestRule.onNodeWithText("Mono 400").assertIsDisplayed()
+
+    composeTestRule
+      .onNodeWithTag("preset_selector")
+      .performScrollToNode(hasTestTag("preset_chip_toy_120"))
+    composeTestRule.onNodeWithTag("preset_chip_toy_120").performClick()
+    composeTestRule.waitForIdle()
+    assertEquals("toy_120", selectedId)
+    composeTestRule.onNodeWithTag("preset_chip_toy_120").assertIsSelected()
   }
 }

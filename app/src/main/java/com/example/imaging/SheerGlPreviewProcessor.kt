@@ -89,6 +89,11 @@ class SheerGlPreviewProcessor(
   private var uShadowLiftLoc = -1
   private var uHighlightRollOffLoc = -1
   private var uNoiseAmountLoc = -1
+  private var uTemperatureLoc = -1
+  private var uTintLoc = -1
+  private var uVignetteLoc = -1
+  private var uBloomLoc = -1
+  private var uPixelScaleLoc = -1
   private var uResolutionLoc = -1
 
   private var inputSurfaceTexture: SurfaceTexture? = null
@@ -375,6 +380,11 @@ class SheerGlPreviewProcessor(
         GLES20.glUniform1f(uShadowLiftLoc, profile.shadowLift)
         GLES20.glUniform1f(uHighlightRollOffLoc, profile.highlightRollOff)
         GLES20.glUniform1f(uNoiseAmountLoc, profile.sensorNoiseAmount)
+        GLES20.glUniform1f(uTemperatureLoc, profile.temperature)
+        GLES20.glUniform1f(uTintLoc, profile.tint)
+        GLES20.glUniform1f(uVignetteLoc, profile.vignette)
+        GLES20.glUniform1f(uBloomLoc, profile.bloom)
+        GLES20.glUniform1f(uPixelScaleLoc, profile.pixelScale)
       } else {
         GLES20.glUniform1f(uEnabledLoc, 0f)
         GLES20.glUniform1f(uMonoEnabledLoc, 0f)
@@ -384,6 +394,11 @@ class SheerGlPreviewProcessor(
         GLES20.glUniform1f(uShadowLiftLoc, 0.0f)
         GLES20.glUniform1f(uHighlightRollOffLoc, 0.0f)
         GLES20.glUniform1f(uNoiseAmountLoc, 0.0f)
+        GLES20.glUniform1f(uTemperatureLoc, 0.0f)
+        GLES20.glUniform1f(uTintLoc, 0.0f)
+        GLES20.glUniform1f(uVignetteLoc, 0.0f)
+        GLES20.glUniform1f(uBloomLoc, 0.0f)
+        GLES20.glUniform1f(uPixelScaleLoc, 1.0f)
       }
       GLES20.glUniform2f(
         uResolutionLoc,
@@ -507,6 +522,11 @@ class SheerGlPreviewProcessor(
     uShadowLiftLoc = GLES20.glGetUniformLocation(glProgram, "uShadowLift")
     uHighlightRollOffLoc = GLES20.glGetUniformLocation(glProgram, "uHighlightRollOff")
     uNoiseAmountLoc = GLES20.glGetUniformLocation(glProgram, "uNoiseAmount")
+    uTemperatureLoc = GLES20.glGetUniformLocation(glProgram, "uTemperature")
+    uTintLoc = GLES20.glGetUniformLocation(glProgram, "uTint")
+    uVignetteLoc = GLES20.glGetUniformLocation(glProgram, "uVignette")
+    uBloomLoc = GLES20.glGetUniformLocation(glProgram, "uBloom")
+    uPixelScaleLoc = GLES20.glGetUniformLocation(glProgram, "uPixelScale")
     uResolutionLoc = GLES20.glGetUniformLocation(glProgram, "uResolution")
 
     val maxTexParams = IntArray(1)
@@ -757,6 +777,11 @@ class SheerGlPreviewProcessor(
       uniform float uShadowLift;
       uniform float uHighlightRollOff;
       uniform float uNoiseAmount;
+      uniform float uTemperature;
+      uniform float uTint;
+      uniform float uVignette;
+      uniform float uBloom;
+      uniform float uPixelScale;
       uniform vec2 uResolution;
       varying vec2 vTexCoord;
 
@@ -809,8 +834,22 @@ class SheerGlPreviewProcessor(
         return clamp(mix(col0, col1, sliceFrac), 0.0, 1.0);
       }
 
+      float computeVignette(vec2 uv, float strength) {
+        if (strength <= 0.0001) return 1.0;
+        vec2 n = uv * 2.0 - 1.0;
+        float distSq = dot(n, n);
+        float edge = clamp((distSq - 0.18) / 1.82, 0.0, 1.0);
+        float falloff = edge * edge * (3.0 - 2.0 * edge);
+        return clamp(1.0 - strength * 0.78 * falloff, 0.18, 1.0);
+      }
+
       void main() {
-        vec4 src = texture2D(uTexture, vTexCoord);
+        vec2 sampleUv = vTexCoord;
+        if (uEnabled > 0.5 && uPixelScale > 1.01) {
+          vec2 cellCount = max(vec2(64.0), uResolution / uPixelScale);
+          sampleUv = (floor(vTexCoord * cellCount) + 0.5) / cellCount;
+        }
+        vec4 src = texture2D(uTexture, sampleUv);
         if (uEnabled < 0.5) {
           gl_FragColor = src;
           return;
@@ -822,9 +861,20 @@ class SheerGlPreviewProcessor(
           color = clamp(mix(color, lutColor, uLutIntensity), 0.0, 1.0);
         }
 
+        if (abs(uTemperature) >= 0.0001 || abs(uTint) >= 0.0001) {
+          color = clamp(vec3(color.r + uTemperature * 0.14, color.g + uTint * 0.10, color.b - uTemperature * 0.14), 0.0, 1.0);
+        }
+
         if (uMonoEnabled > 0.5) {
           float luma = clamp(dot(color, uMonoWeights), 0.0, 1.0);
           float tone = applyToneCurve(luma, uContrast, uShadowLift, uHighlightRollOff);
+          if (uBloom > 0.0001) {
+            float hiMask = clamp((tone - 0.62) / 0.38, 0.0, 1.0);
+            tone = clamp(tone + hiMask * hiMask * uBloom * 0.22, 0.0, 1.0);
+          }
+          if (uVignette > 0.0001) {
+            tone = clamp(tone * computeVignette(vTexCoord, uVignette), 0.0, 1.0);
+          }
           if (uNoiseAmount > 0.0) {
             float midtoneEnv = 0.30 + 0.70 * (1.0 - abs(2.0 * tone - 1.0));
             float guard = min(tone * 8.0, 1.0) * min((1.0 - tone) * 8.0, 1.0);
@@ -848,6 +898,17 @@ class SheerGlPreviewProcessor(
           } else {
             color = vec3(targetLuma);
           }
+        }
+
+        if (uBloom > 0.0001) {
+          float hiLuma = clamp(dot(color, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+          float hiMask = clamp((hiLuma - 0.62) / 0.38, 0.0, 1.0);
+          float lift = hiMask * hiMask * uBloom * 0.22;
+          color = clamp(color + vec3(lift * 1.08, lift * 0.98, lift * 0.86), 0.0, 1.0);
+        }
+
+        if (uVignette > 0.0001) {
+          color = clamp(color * computeVignette(vTexCoord, uVignette), 0.0, 1.0);
         }
 
         if (uNoiseAmount > 0.0) {
