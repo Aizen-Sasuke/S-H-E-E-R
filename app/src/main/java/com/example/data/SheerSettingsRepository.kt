@@ -31,6 +31,7 @@ class SheerSettingsRepository internal constructor(
     val IVORY_GALLERY = booleanPreferencesKey("ivory_gallery_surface")
     val SELECTED_PRESET_ID = stringPreferencesKey("selected_preset_id")
     val FAVORITE_PHOTO_URIS = stringSetPreferencesKey("favorite_photo_uris")
+    val FAVORITE_CAMERA_IDS = stringSetPreferencesKey("favorite_camera_ids")
   }
 
   val settingsFlow: Flow<SheerSettings> =
@@ -58,6 +59,12 @@ class SheerSettingsRepository internal constructor(
   val favoritePhotoUrisFlow: Flow<Set<String>> =
     dataStore.data.map { prefs ->
       prefs[Keys.FAVORITE_PHOTO_URIS] ?: emptySet()
+    }
+
+  val favoriteCameraIdsFlow: Flow<Set<String>> =
+    dataStore.data.map { prefs ->
+      prefs[Keys.FAVORITE_CAMERA_IDS]?.map { SheerPresets.normalizePresetId(it) }?.toSet()
+        ?: emptySet()
     }
 
   suspend fun updateShowGrid(enabled: Boolean) {
@@ -115,5 +122,25 @@ class SheerSettingsRepository internal constructor(
         prefs[Keys.FAVORITE_PHOTO_URIS] = updated
       }
     }
+  }
+
+  suspend fun toggleFavoriteCamera(cameraId: String): Boolean {
+    val normalizedId = SheerPresets.normalizePresetId(cameraId)
+    var nowFavorite = false
+    dataStore.edit { prefs ->
+      val updated =
+        prefs[Keys.FAVORITE_CAMERA_IDS]?.map { SheerPresets.normalizePresetId(it) }?.toMutableSet()
+          ?: mutableSetOf()
+      nowFavorite =
+        if (updated.contains(normalizedId)) {
+          updated.remove(normalizedId)
+          false
+        } else {
+          updated.add(normalizedId)
+          true
+        }
+      prefs[Keys.FAVORITE_CAMERA_IDS] = updated
+    }
+    return nowFavorite
   }
 }

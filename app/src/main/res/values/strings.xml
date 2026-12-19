@@ -50,9 +50,25 @@
 
     <!-- Camera Collection -->
     <string name="collection_title">Camera Collection</string>
-    <string name="collection_subtitle">Virtual film profiles and optical tonalities.</string>
+    <string name="collection_subtitle">Virtual cameras paired with genuine SHEER sample frames.</string>
     <string name="collection_active_badge">ACTIVE</string>
-    <string name="collection_select_action">Load profile</string>
+    <string name="collection_select_action">Use camera</string>
+    <string name="collection_active_action">Active camera</string>
+    <string name="collection_sample_profile">Sample</string>
+    <string name="collection_sample_original">Original</string>
+    <string name="collection_sample_caption">Processed with SHEER\'s live imaging engine from the same base frame.</string>
+    <string name="collection_roadmap_heading">Planned concepts</string>
+    <string name="collection_roadmap_disclaimer">Roadmap concepts only — not yet available for capture.</string>
+    <string name="collection_empty_favorites_title">No favorite cameras yet</string>
+    <string name="collection_empty_favorites_body">Tap the heart icon on any camera to pin it here for quick switching.</string>
+    <string name="collection_future_category_title">Coming in a future phase</string>
+    <string name="collection_future_category_body">No active cameras are available in this category yet. Still capture stays focused on the active collection above.</string>
+    <string name="cd_favorite_camera">Pin camera to favorites</string>
+    <string name="cd_unfavorite_camera">Remove camera from favorites</string>
+    <string name="cd_camera_body_image">%1$s virtual camera body</string>
+    <string name="cd_camera_sample_image">Sample photograph captured through %1$s imaging profile</string>
+    <string name="cd_camera_original_image">Unprocessed base reference photograph</string>
+    <string name="cd_camera_favorited">Favorite camera</string>
 
     <!-- Gallery & Viewer -->
     <string name="gallery_title">Gallery</string>

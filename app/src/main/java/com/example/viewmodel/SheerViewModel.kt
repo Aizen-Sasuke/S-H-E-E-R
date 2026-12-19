@@ -60,6 +60,7 @@ data class SheerUiState(
   val photos: List<SheerPhoto> = emptyList(),
   val isGalleryLoading: Boolean = false,
   val favoritePhotoUris: Set<String> = emptySet(),
+  val favoriteCameraIds: Set<String> = emptySet(),
   val selectedPhotoIds: Set<Long> = emptySet(),
   val isBulkDeleting: Boolean = false,
   val galleryNotice: String? = null,
@@ -118,6 +119,7 @@ class SheerViewModel internal constructor(
     get() = shutterSoundPlayer.isSystemShutterSoundMandatory
 
   @Volatile private var latestShutterSoundEnabled: Boolean = true
+  @Volatile private var hasUserSelectedPreset: Boolean = false
 
   private var timerJob: Job? = null
   private var profileLoadJob: Job? = null
@@ -135,16 +137,23 @@ class SheerViewModel internal constructor(
       }
     }
     viewModelScope.launch {
+      settingsRepository.favoriteCameraIdsFlow.collect { favorites ->
+        _uiState.update { it.copy(favoriteCameraIds = favorites) }
+      }
+    }
+    viewModelScope.launch {
       val initialSettings = settingsRepository.settingsFlow.first()
       latestShutterSoundEnabled = initialSettings.shutterSound
       val initialPreset = settingsRepository.selectedPresetIdFlow.first()
-      _uiState.update {
-        it.copy(
-          aspectRatio = initialSettings.defaultAspectRatio,
-          selectedPresetId = initialPreset,
-        )
+      if (!hasUserSelectedPreset) {
+        _uiState.update {
+          it.copy(
+            aspectRatio = initialSettings.defaultAspectRatio,
+            selectedPresetId = initialPreset,
+          )
+        }
+        applyPresetProfile(initialPreset)
       }
-      applyPresetProfile(initialPreset)
       launch(Dispatchers.IO) {
         runCatching { lutRepository.preload(SheerImagingProfiles.ALL_LUT_ASSETS) }
       }
@@ -194,6 +203,7 @@ class SheerViewModel internal constructor(
 
   fun selectPreset(preset: CameraPreset) {
     if (_uiState.value.isCapturing) return
+    hasUserSelectedPreset = true
     val changed = _uiState.value.selectedPresetId != preset.id
     _uiState.update {
       it.copy(
@@ -205,6 +215,13 @@ class SheerViewModel internal constructor(
     applyPresetProfile(preset.id)
     if (changed) {
       _hapticEvents.tryEmit(SheerHapticCue.SELECTION_TICK)
+    }
+  }
+
+  fun toggleFavoriteCamera(cameraId: String) {
+    _hapticEvents.tryEmit(SheerHapticCue.FAVORITE_TOGGLE)
+    viewModelScope.launch {
+      settingsRepository.toggleFavoriteCamera(cameraId)
     }
   }
 

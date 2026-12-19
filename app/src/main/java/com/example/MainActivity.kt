@@ -113,6 +113,8 @@ fun SheerApp(sheerViewModel: SheerViewModel = viewModel()) {
     composable(SheerRoutes.COLLECTION) {
       CameraCollectionScreen(
         selectedPresetId = uiState.selectedPresetId,
+        favoriteCameraIds = uiState.favoriteCameraIds,
+        onToggleFavoriteCamera = sheerViewModel::toggleFavoriteCamera,
         onSelectPreset = { preset ->
           sheerViewModel.selectPreset(preset)
           navController.popBackStack()

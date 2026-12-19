@@ -26,6 +26,21 @@ for its 3D Look-Up Table (`.cube`) color-grading engine.
 - `CubeLutParser` in `app/src/main/java/com/example/imaging/CubeLut.kt` is an original zero-boxing Kotlin parser implemented directly against the public IRIDAS / Adobe Cube LUT Specification 1.0 (`TITLE`, `LUT_3D_SIZE`, `DOMAIN_MIN`, `DOMAIN_MAX`).
 - `T8RIN/ImageToolbox` (https://github.com/T8RIN/ImageToolbox, Apache License 2.0, Copyright Malik Mukhametzyanov / T8RIN) was reviewed during Phase 2.2 open-source research; **no source code or algorithms from `ImageToolbox` are adapted or redistributed in this repository**.
 
+## 4. Phase 6A Virtual Camera Collection, Dependencies & Assets
+- **Open-source libraries bundled via Gradle:**
+  - AndroidX CameraX (`camera-core`, `camera-camera2`, `camera-lifecycle`, `camera-view`), Jetpack Compose & Material 3, AndroidX Navigation Compose, AndroidX DataStore Preferences, AndroidX Lifecycle & Core KTX — Apache License 2.0 (The Android Open Source Project).
+  - Coil Compose (`io.coil-kt:coil-compose`) — Apache License 2.0 (Coil Contributors).
+  - Kotlinx Coroutines (`kotlinx-coroutines-core`, `kotlinx-coroutines-android`) — Apache License 2.0 (JetBrains s.r.o.).
+  - Robolectric (`org.robolectric:robolectric`, test-only) — MIT License.
+- **UI & Camera Reference Note:**
+  - `google/jetpack-camera-app` (https://github.com/google/jetpack-camera-app, Apache License 2.0) was consulted conceptually for Compose camera-mode selector ergonomics; **no source code, layouts, or assets were copied or imported**.
+  - No proprietary assets, LUTs, logos, brand names, or source code from commercial camera apps are included in SHEER.
+- **Original Bundled Camera & Sample Drawables:**
+  - `app/src/main/res/drawable/img_cam_{june,mabel,frankie,mono}.jpg` are original, unbranded fictional camera-body renders created specifically for SHEER (zero trademarks or logos).
+  - `app/src/main/res/drawable/img_sample_original.jpg` is an original ungraded daylight reference image.
+  - `app/src/main/res/drawable/img_sample_{june,mabel,frankie,mono}.jpg` are deterministically generated from `img_sample_original.jpg` using SHEER's own `.cube` LUT files (`app/src/main/assets/luts/*.cube`) and `SheerToneMath` equations.
+- **Bundled Typeface:** Manrope (SIL Open Font License 1.1).
+
 ---
 
 ## Apache License, Version 2.0

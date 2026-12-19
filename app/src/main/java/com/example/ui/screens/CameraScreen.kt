@@ -791,6 +791,7 @@ private fun CameraBottomDock(
       SheerCameraCarousel(
         presets = SheerPresets.all,
         selectedPresetId = uiState.selectedPresetId,
+        favoriteCameraIds = uiState.favoriteCameraIds,
         onPresetSelected = onSelectPreset,
         enabled = !uiState.isCapturing,
         modifier = Modifier.weight(1f),
