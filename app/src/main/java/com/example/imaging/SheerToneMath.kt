@@ -234,6 +234,119 @@ object SheerToneMath {
     return Triple(out[0], out[1], out[2])
   }
 
+  /**
+   * Evaluates only the spatially independent portion of [spec] (LUT, white balance,
+   * monochrome/saturation, tone curve, and bloom) so pixelated profiles can grade each unique
+   * cell once before applying per-pixel vignette and sensor noise.
+   * Arithmetic order matches [processRgbInto] exactly.
+   */
+  fun processRgbColorOnlyInto(
+    r: Float,
+    g: Float,
+    b: Float,
+    spec: ImagingProfileSpec,
+    outRgb: FloatArray,
+  ) {
+    var curR = r.coerceIn(0f, 1f)
+    var curG = g.coerceIn(0f, 1f)
+    var curB = b.coerceIn(0f, 1f)
+
+    if (spec.isIdentity) {
+      outRgb[0] = curR
+      outRgb[1] = curG
+      outRgb[2] = curB
+      return
+    }
+
+    val lutSpec = spec.lut
+    if (lutSpec != null && lutSpec.intensity > 0f) {
+      lutSpec.lut.sampleInto(curR, curG, curB, outRgb)
+      val intensity = lutSpec.intensity
+      if (intensity >= 1.0f) {
+        curR = outRgb[0]
+        curG = outRgb[1]
+        curB = outRgb[2]
+      } else {
+        curR = (curR + (outRgb[0] - curR) * intensity).coerceIn(0f, 1f)
+        curG = (curG + (outRgb[1] - curG) * intensity).coerceIn(0f, 1f)
+        curB = (curB + (outRgb[2] - curB) * intensity).coerceIn(0f, 1f)
+      }
+    }
+
+    if (abs(spec.temperature) >= 0.0001f || abs(spec.tint) >= 0.0001f) {
+      curR = (curR + spec.temperature * 0.14f).coerceIn(0f, 1f)
+      curG = (curG + spec.tint * 0.10f).coerceIn(0f, 1f)
+      curB = (curB - spec.temperature * 0.14f).coerceIn(0f, 1f)
+    }
+
+    val mono = spec.monochrome
+    if (mono != null) {
+      val (wR, wG, wB) = mono.normalized()
+      val luma = (curR * wR + curG * wG + curB * wB).coerceIn(0f, 1f)
+      var tone =
+        applyToneCurve(
+          luminance = luma,
+          contrast = spec.contrast,
+          shadowLift = spec.shadowLift,
+          highlightRollOff = spec.highlightRollOff,
+        )
+      if (spec.bloom > 0.0001f) {
+        val hiMask = ((tone - 0.62f) / 0.38f).coerceIn(0f, 1f)
+        tone = (tone + hiMask * hiMask * spec.bloom * 0.22f).coerceIn(0f, 1f)
+      }
+      outRgb[0] = tone
+      outRgb[1] = tone
+      outRgb[2] = tone
+      return
+    }
+
+    if (abs(spec.saturation - 1.0f) >= 0.0001f) {
+      val satLuma = (0.2126f * curR + 0.7152f * curG + 0.0722f * curB).coerceIn(0f, 1f)
+      val sat = spec.saturation
+      curR = (satLuma + (curR - satLuma) * sat).coerceIn(0f, 1f)
+      curG = (satLuma + (curG - satLuma) * sat).coerceIn(0f, 1f)
+      curB = (satLuma + (curB - satLuma) * sat).coerceIn(0f, 1f)
+    }
+
+    val hasToneAdjust =
+      abs(spec.contrast - 1.0f) >= 0.0001f ||
+        abs(spec.shadowLift) >= 0.0001f ||
+        abs(spec.highlightRollOff) >= 0.0001f
+    if (hasToneAdjust) {
+      val luma = (0.2126f * curR + 0.7152f * curG + 0.0722f * curB).coerceIn(0f, 1f)
+      val targetLuma =
+        applyToneCurve(
+          luminance = luma,
+          contrast = spec.contrast,
+          shadowLift = spec.shadowLift,
+          highlightRollOff = spec.highlightRollOff,
+        )
+      if (luma > 0.0005f) {
+        val ratio = targetLuma / luma
+        curR = (curR * ratio).coerceIn(0f, 1f)
+        curG = (curG * ratio).coerceIn(0f, 1f)
+        curB = (curB * ratio).coerceIn(0f, 1f)
+      } else {
+        curR = targetLuma
+        curG = targetLuma
+        curB = targetLuma
+      }
+    }
+
+    if (spec.bloom > 0.0001f) {
+      val hiLuma = (0.2126f * curR + 0.7152f * curG + 0.0722f * curB).coerceIn(0f, 1f)
+      val hiMask = ((hiLuma - 0.62f) / 0.38f).coerceIn(0f, 1f)
+      val lift = hiMask * hiMask * spec.bloom * 0.22f
+      curR = (curR + lift * 1.08f).coerceIn(0f, 1f)
+      curG = (curG + lift * 0.98f).coerceIn(0f, 1f)
+      curB = (curB + lift * 0.86f).coerceIn(0f, 1f)
+    }
+
+    outRgb[0] = curR
+    outRgb[1] = curG
+    outRgb[2] = curB
+  }
+
   fun processRgbInto(
     r: Float,
     g: Float,

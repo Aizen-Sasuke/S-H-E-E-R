@@ -140,11 +140,16 @@ class CubeLut(
    * Trilinear 3D LUT lookup writing normalized [0f..1f] RGB into [outRgb] with zero allocations.
    */
   fun sampleInto(r: Float, g: Float, b: Float, outRgb: FloatArray) {
-    val nr = ((r - _domainMin[0]) * _domainInvRange[0]).coerceIn(0f, 1f)
-    val ng = ((g - _domainMin[1]) * _domainInvRange[1]).coerceIn(0f, 1f)
-    val nb = ((b - _domainMin[2]) * _domainInvRange[2]).coerceIn(0f, 1f)
+    val dMin = _domainMin
+    val dInv = _domainInvRange
+    val data = _rgbData
+    val s = size
 
-    val maxIdx = size - 1
+    val nr = ((r - dMin[0]) * dInv[0]).coerceIn(0f, 1f)
+    val ng = ((g - dMin[1]) * dInv[1]).coerceIn(0f, 1f)
+    val nb = ((b - dMin[2]) * dInv[2]).coerceIn(0f, 1f)
+
+    val maxIdx = s - 1
     val rScaled = nr * maxIdx
     val gScaled = ng * maxIdx
     val bScaled = nb * maxIdx
@@ -161,30 +166,94 @@ class CubeLut(
     val fg = gScaled - g0
     val fb = bScaled - b0
 
-    val strideG = size
-    val strideB = size * size
+    val strideB = s * s
+    val bg00 = b0 * strideB + g0 * s
+    val bg10 = b0 * strideB + g1 * s
+    val bg01 = b1 * strideB + g0 * s
+    val bg11 = b1 * strideB + g1 * s
 
-    val i000 = ((b0 * strideB) + (g0 * strideG) + r0) * 3
-    val i100 = ((b0 * strideB) + (g0 * strideG) + r1) * 3
-    val i010 = ((b0 * strideB) + (g1 * strideG) + r0) * 3
-    val i110 = ((b0 * strideB) + (g1 * strideG) + r1) * 3
+    val i000 = (bg00 + r0) * 3
+    val i100 = (bg00 + r1) * 3
+    val i010 = (bg10 + r0) * 3
+    val i110 = (bg10 + r1) * 3
 
-    val i001 = ((b1 * strideB) + (g0 * strideG) + r0) * 3
-    val i101 = ((b1 * strideB) + (g0 * strideG) + r1) * 3
-    val i011 = ((b1 * strideB) + (g1 * strideG) + r0) * 3
-    val i111 = ((b1 * strideB) + (g1 * strideG) + r1) * 3
+    val i001 = (bg01 + r0) * 3
+    val i101 = (bg01 + r1) * 3
+    val i011 = (bg11 + r0) * 3
+    val i111 = (bg11 + r1) * 3
 
-    for (c in 0..2) {
-      val c00 = _rgbData[i000 + c] + (_rgbData[i100 + c] - _rgbData[i000 + c]) * fr
-      val c10 = _rgbData[i010 + c] + (_rgbData[i110 + c] - _rgbData[i010 + c]) * fr
-      val c01 = _rgbData[i001 + c] + (_rgbData[i101 + c] - _rgbData[i001 + c]) * fr
-      val c11 = _rgbData[i011 + c] + (_rgbData[i111 + c] - _rgbData[i011 + c]) * fr
+    // Red channel
+    val r00 = data[i000] + (data[i100] - data[i000]) * fr
+    val r10 = data[i010] + (data[i110] - data[i010]) * fr
+    val r01 = data[i001] + (data[i101] - data[i001]) * fr
+    val r11 = data[i011] + (data[i111] - data[i011]) * fr
+    val rc0 = r00 + (r10 - r00) * fg
+    val rc1 = r01 + (r11 - r01) * fg
+    outRgb[0] = (rc0 + (rc1 - rc0) * fb).coerceIn(0f, 1f)
 
-      val c0 = c00 + (c10 - c00) * fg
-      val c1 = c01 + (c11 - c01) * fg
+    // Green channel
+    val g00 = data[i000 + 1] + (data[i100 + 1] - data[i000 + 1]) * fr
+    val g10 = data[i010 + 1] + (data[i110 + 1] - data[i010 + 1]) * fr
+    val g01 = data[i001 + 1] + (data[i101 + 1] - data[i001 + 1]) * fr
+    val g11 = data[i011 + 1] + (data[i111 + 1] - data[i011 + 1]) * fr
+    val gc0 = g00 + (g10 - g00) * fg
+    val gc1 = g01 + (g11 - g01) * fg
+    outRgb[1] = (gc0 + (gc1 - gc0) * fb).coerceIn(0f, 1f)
 
-      outRgb[c] = (c0 + (c1 - c0) * fb).coerceIn(0f, 1f)
+    // Blue channel
+    val b00 = data[i000 + 2] + (data[i100 + 2] - data[i000 + 2]) * fr
+    val b10 = data[i010 + 2] + (data[i110 + 2] - data[i010 + 2]) * fr
+    val b01 = data[i001 + 2] + (data[i101 + 2] - data[i001 + 2]) * fr
+    val b11 = data[i011 + 2] + (data[i111 + 2] - data[i011 + 2]) * fr
+    val bc0 = b00 + (b10 - b00) * fg
+    val bc1 = b01 + (b11 - b01) * fg
+    outRgb[2] = (bc0 + (bc1 - bc0) * fb).coerceIn(0f, 1f)
+  }
+
+  /**
+   * Required byte count for a packed 2D RGBA8 atlas buffer representing this LUT.
+   */
+  val rgbaAtlasByteSize: Int
+    get() = atlasWidth * atlasHeight * 4
+
+  /**
+   * Writes the 2D RGBA8 atlas into [target] starting at position 0, then rewinds [target] to 0
+   * for immediate `glTexImage2D` upload without allocating a new direct ByteBuffer.
+   */
+  fun writeRgbaInto(target: ByteBuffer) {
+    require(target.capacity() >= rgbaAtlasByteSize) {
+      "Target buffer capacity ${target.capacity()} is smaller than required $rgbaAtlasByteSize bytes"
     }
+    target.clear()
+    val data = _rgbData
+    val s = size
+    val cols = gridCols
+    val strideB = s * s
+    val alpha = 0xFF.toByte()
+    for (atlasY in 0 until atlasHeight) {
+      val tileRow = atlasY / s
+      val g = atlasY % s
+      val rowTileBase = tileRow * cols
+      val gOffset = g * s
+      for (atlasX in 0 until atlasWidth) {
+        val tileCol = atlasX / s
+        val r = atlasX % s
+        val b = rowTileBase + tileCol
+        if (b < s) {
+          val offset = ((b * strideB) + gOffset + r) * 3
+          target.put(floatToByte(data[offset]))
+          target.put(floatToByte(data[offset + 1]))
+          target.put(floatToByte(data[offset + 2]))
+          target.put(alpha)
+        } else {
+          target.put(0)
+          target.put(0)
+          target.put(0)
+          target.put(alpha)
+        }
+      }
+    }
+    target.flip()
   }
 
   /**
@@ -193,30 +262,8 @@ class CubeLut(
    */
   fun toRgbaByteBuffer(): ByteBuffer {
     val buffer =
-      ByteBuffer.allocateDirect(atlasWidth * atlasHeight * 4).order(ByteOrder.nativeOrder())
-    val strideB = size * size
-    for (atlasY in 0 until atlasHeight) {
-      val tileRow = atlasY / size
-      val g = atlasY % size
-      for (atlasX in 0 until atlasWidth) {
-        val tileCol = atlasX / size
-        val r = atlasX % size
-        val b = tileRow * gridCols + tileCol
-        if (b < size) {
-          val offset = ((b * strideB) + (g * size) + r) * 3
-          buffer.put(floatToByte(_rgbData[offset]))
-          buffer.put(floatToByte(_rgbData[offset + 1]))
-          buffer.put(floatToByte(_rgbData[offset + 2]))
-          buffer.put(0xFF.toByte())
-        } else {
-          buffer.put(0)
-          buffer.put(0)
-          buffer.put(0)
-          buffer.put(0xFF.toByte())
-        }
-      }
-    }
-    buffer.position(0)
+      ByteBuffer.allocateDirect(rgbaAtlasByteSize).order(ByteOrder.nativeOrder())
+    writeRgbaInto(buffer)
     return buffer
   }
 

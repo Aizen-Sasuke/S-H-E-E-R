@@ -12,6 +12,7 @@ import com.example.model.AntiFlickerMode
 import com.example.model.AspectRatioOption
 import com.example.model.CompositionGridMode
 import com.example.model.GoldenSpiralOrientation
+import com.example.model.PhotoSavingMode
 import com.example.model.SheerPresets
 import com.example.model.SheerResolutionResolver
 import com.example.model.SheerSettings
@@ -35,6 +36,7 @@ class SheerSettingsRepository internal constructor(
     val SHUTTER_SOUND = booleanPreferencesKey("shutter_sound")
     val SHUTTER_BLINK = booleanPreferencesKey("shutter_blink")
     val ANTI_FLICKER_MODE = stringPreferencesKey("anti_flicker_mode")
+    val PHOTO_SAVING_MODE = stringPreferencesKey("photo_saving_mode")
     val DEFAULT_ASPECT = stringPreferencesKey("default_aspect_ratio")
     val IVORY_GALLERY = booleanPreferencesKey("ivory_gallery_surface")
     val SELECTED_PRESET_ID = stringPreferencesKey("selected_preset_id")
@@ -69,6 +71,7 @@ class SheerSettingsRepository internal constructor(
         shutterSound = prefs[Keys.SHUTTER_SOUND] ?: true,
         shutterBlink = prefs[Keys.SHUTTER_BLINK] ?: true,
         antiFlickerMode = AntiFlickerMode.fromKey(prefs[Keys.ANTI_FLICKER_MODE]),
+        photoSavingMode = PhotoSavingMode.fromKey(prefs[Keys.PHOTO_SAVING_MODE]),
         defaultAspectRatio = aspectRatio,
         ivoryGallerySurface = prefs[Keys.IVORY_GALLERY] ?: true,
       )
@@ -128,6 +131,10 @@ class SheerSettingsRepository internal constructor(
 
   suspend fun updateAntiFlickerMode(mode: AntiFlickerMode) {
     dataStore.edit { it[Keys.ANTI_FLICKER_MODE] = mode.key }
+  }
+
+  suspend fun updatePhotoSavingMode(mode: PhotoSavingMode) {
+    dataStore.edit { it[Keys.PHOTO_SAVING_MODE] = mode.key }
   }
 
   suspend fun updateDefaultAspectRatio(option: AspectRatioOption) {

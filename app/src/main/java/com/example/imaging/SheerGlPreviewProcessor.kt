@@ -64,6 +64,7 @@ class SheerGlPreviewProcessor(
   private var oesTextureId = 0
   private var lutTextureId = 0
   private var uploadedLut: CubeLut? = null
+  private var lutUploadBuffer: ByteBuffer? = null
   private var maxTextureSize = 0
   private var supportsFragmentHighp = true
 
@@ -318,7 +319,17 @@ class SheerGlPreviewProcessor(
             )
           }
           GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
-          val lutBuffer = lut.toRgbaByteBuffer()
+          val requiredBytes = lut.rgbaAtlasByteSize
+          val existing = lutUploadBuffer
+          val lutBuffer =
+            if (existing != null && existing.capacity() >= requiredBytes) {
+              existing
+            } else {
+              ByteBuffer.allocateDirect(requiredBytes).order(ByteOrder.nativeOrder()).also {
+                lutUploadBuffer = it
+              }
+            }
+          lut.writeRgbaInto(lutBuffer)
           GLES20.glTexImage2D(
             GLES20.GL_TEXTURE_2D,
             0,

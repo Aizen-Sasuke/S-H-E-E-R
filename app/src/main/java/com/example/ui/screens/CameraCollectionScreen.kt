@@ -586,18 +586,24 @@ private fun FeaturedCameraHeroCard(
         val stackVertically = maxWidth < 340.dp
         if (stackVertically) {
           Column(verticalArrangement = Arrangement.spacedBy(SheerTheme.spacing.dp12)) {
-            Image(
-              painter = painterResource(id = camera.cameraBodyRes),
-              contentDescription = stringResource(R.string.cd_camera_body_image, camera.displayName),
-              contentScale = ContentScale.Crop,
+            Box(
               modifier =
                 Modifier
                   .fillMaxWidth()
                   .aspectRatio(1.4f)
                   .clip(SheerTheme.radius.smallShape)
                   .background(SheerColors.DeepGraphite)
-                  .border(0.75.dp, SheerColors.Slate, SheerTheme.radius.smallShape),
-            )
+                  .border(0.75.dp, SheerColors.Slate, SheerTheme.radius.smallShape)
+                  .padding(8.dp),
+              contentAlignment = Alignment.Center,
+            ) {
+              Image(
+                painter = painterResource(id = camera.cameraBodyRes),
+                contentDescription = stringResource(R.string.cd_camera_body_image, camera.displayName),
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
+              )
+            }
             SampleFramePreview(
               camera = camera,
               showOriginal = showOriginalSample,
@@ -611,18 +617,24 @@ private fun FeaturedCameraHeroCard(
             horizontalArrangement = Arrangement.spacedBy(SheerTheme.spacing.dp12),
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            Image(
-              painter = painterResource(id = camera.cameraBodyRes),
-              contentDescription = stringResource(R.string.cd_camera_body_image, camera.displayName),
-              contentScale = ContentScale.Crop,
+            Box(
               modifier =
                 Modifier
                   .weight(0.42f)
                   .aspectRatio(1f)
                   .clip(SheerTheme.radius.smallShape)
                   .background(SheerColors.DeepGraphite)
-                  .border(0.75.dp, SheerColors.Slate, SheerTheme.radius.smallShape),
-            )
+                  .border(0.75.dp, SheerColors.Slate, SheerTheme.radius.smallShape)
+                  .padding(6.dp),
+              contentAlignment = Alignment.Center,
+            ) {
+              Image(
+                painter = painterResource(id = camera.cameraBodyRes),
+                contentDescription = stringResource(R.string.cd_camera_body_image, camera.displayName),
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
+              )
+            }
             SampleFramePreview(
               camera = camera,
               showOriginal = showOriginalSample,
@@ -794,27 +806,35 @@ private fun CameraShelfCard(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+      val previewSampleCd = stringResource(R.string.cd_preview_camera_sample, camera.displayName)
       Box(
         modifier =
           Modifier
             .size(width = 78.dp, height = 64.dp)
             .clickable(onClick = onInspect)
             .semantics {
-              contentDescription = "Preview ${camera.displayName} sample frame"
+              contentDescription = previewSampleCd
+              role = Role.Button
             },
       ) {
-        Image(
-          painter = painterResource(id = camera.cameraBodyRes),
-          contentDescription = null,
-          contentScale = ContentScale.Crop,
+        Box(
           modifier =
             Modifier
               .size(62.dp)
               .align(Alignment.CenterStart)
               .clip(RoundedCornerShape(8.dp))
               .background(SheerColors.DeepGraphite)
-              .border(0.75.dp, SheerColors.Slate, RoundedCornerShape(8.dp)),
-        )
+              .border(0.75.dp, SheerColors.Slate, RoundedCornerShape(8.dp))
+              .padding(3.dp),
+          contentAlignment = Alignment.Center,
+        ) {
+          Image(
+            painter = painterResource(id = camera.cameraBodyRes),
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize(),
+          )
+        }
         Image(
           painter = painterResource(id = camera.samplePhotoRes),
           contentDescription = null,
@@ -901,8 +921,8 @@ private fun PlannedCameraCard(
 ) {
   Surface(
     shape = SheerTheme.radius.smallShape,
-    color = Color.Transparent,
-    border = BorderStroke(0.75.dp, SheerColors.Slate.copy(alpha = 0.55f)),
+    color = SheerColors.PrimaryGraphite.copy(alpha = 0.28f),
+    border = BorderStroke(0.75.dp, SheerColors.Slate.copy(alpha = 0.45f)),
     modifier = modifier.testTag("collection_planned_card_${entry.id}"),
   ) {
     Column(

@@ -16,6 +16,7 @@ import com.example.imaging.ImagingProfileSpec
 import com.example.imaging.SheerImagingProfiles
 import com.example.model.AspectRatioOption
 import com.example.model.PhotoCaptureInfo
+import com.example.model.PhotoSavingMode
 import com.example.model.SheerPhoto
 import com.example.model.SheerPhotoMetadataFormatter
 import java.io.File
@@ -153,27 +154,37 @@ open class SheerGalleryRepository internal constructor(
     presetName: String = "",
     targetAspectRatio: AspectRatioOption,
     imagingProfile: ImagingProfileSpec = SheerImagingProfiles.Neutral,
+    photoSavingMode: PhotoSavingMode = PhotoSavingMode.SAVE_BOTH,
   ): SheerPhoto =
     withContext(Dispatchers.IO) {
       val croppedTemp = File(context.cacheDir, "sheer_processed_${UUID.randomUUID()}.jpg")
+      var backupTmp: File? = null
+      var targetBackupFile: File? = null
       try {
         val timestampMs = System.currentTimeMillis()
         val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(timestampMs))
         val safeCode = presetCode.replace("-", "").uppercase(Locale.US)
-        val displayName = "SHEER_${safeCode}_$timestamp"
+        val displayName = resolveUniqueDisplayName("SHEER_${safeCode}_$timestamp")
 
-        if (!imagingProfile.isIdentity && tempCaptureFile.exists() && tempCaptureFile.length() > 0L) {
+        val shouldCreateBackup =
+          photoSavingMode.shouldSaveOriginalBackup &&
+            !imagingProfile.isIdentity &&
+            tempCaptureFile.exists() &&
+            tempCaptureFile.length() > 0L
+
+        if (shouldCreateBackup) {
           val backupFile = originalCaptureFileFor(displayName)
-          val backupTmp = File(originalsDir, ".${backupFile.name}.${System.nanoTime()}.tmp")
-          runCatching {
-            tempCaptureFile.copyTo(backupTmp, overwrite = true)
-            if (backupFile.exists()) backupFile.delete()
-            if (!backupTmp.renameTo(backupFile)) {
-              backupTmp.copyTo(backupFile, overwrite = true)
-              backupTmp.delete()
-            }
-          }.onFailure {
-            backupTmp.delete()
+          val stagedBackup = File(originalsDir, ".${backupFile.name}.${System.nanoTime()}.tmp")
+          val copied =
+            runCatching {
+              tempCaptureFile.copyTo(stagedBackup, overwrite = true)
+              stagedBackup.exists() && stagedBackup.length() > 0L
+            }.getOrDefault(false)
+          if (copied) {
+            backupTmp = stagedBackup
+            targetBackupFile = backupFile
+          } else {
+            stagedBackup.delete()
           }
         }
 
@@ -210,31 +221,83 @@ open class SheerGalleryRepository internal constructor(
         val sizeBytes = sourceToPersist.length()
         val resolvedProfileCode = parseProfileCode(displayName) ?: presetCode
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-          saveToMediaStoreQPlus(
-            sourceFile = sourceToPersist,
-            displayName = displayName,
-            width = processed.orientedWidth,
-            height = processed.orientedHeight,
-            sizeBytes = sizeBytes,
-            dateAddedSeconds = timestampMs / 1000L,
-            profileCode = resolvedProfileCode,
-          )
-        } else {
-          saveToLegacyStorage(
-            sourceFile = sourceToPersist,
-            displayName = displayName,
-            width = processed.orientedWidth,
-            height = processed.orientedHeight,
-            dateAddedSeconds = timestampMs / 1000L,
-            profileCode = resolvedProfileCode,
-          )
+        val savedPhoto =
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            saveToMediaStoreQPlus(
+              sourceFile = sourceToPersist,
+              displayName = displayName,
+              width = processed.orientedWidth,
+              height = processed.orientedHeight,
+              sizeBytes = sizeBytes,
+              dateAddedSeconds = timestampMs / 1000L,
+              profileCode = resolvedProfileCode,
+            )
+          } else {
+            saveToLegacyStorage(
+              sourceFile = sourceToPersist,
+              displayName = displayName,
+              width = processed.orientedWidth,
+              height = processed.orientedHeight,
+              dateAddedSeconds = timestampMs / 1000L,
+              profileCode = resolvedProfileCode,
+            )
+          }
+
+        // Promote the staged original backup ONLY after the filtered photo is durably saved.
+        val staged = backupTmp
+        val destination = targetBackupFile
+        if (staged != null && destination != null && staged.exists()) {
+          runCatching {
+            val expectedDir = originalsDir.canonicalFile
+            val canonicalDest = destination.canonicalFile
+            if (canonicalDest.parentFile == expectedDir) {
+              if (canonicalDest.exists()) canonicalDest.delete()
+              if (!staged.renameTo(canonicalDest)) {
+                staged.copyTo(canonicalDest, overwrite = true)
+                staged.delete()
+              }
+            }
+          }.onFailure {
+            staged.delete()
+          }
         }
+
+        savedPhoto
       } finally {
         tempCaptureFile.delete()
         croppedTemp.delete()
+        backupTmp?.delete()
       }
     }
+
+  internal fun resolveUniqueDisplayName(baseName: String): String {
+    if (!isDisplayNameTaken(baseName)) return baseName
+    for (suffix in 1..999) {
+      val candidate = "${baseName}_$suffix"
+      if (!isDisplayNameTaken(candidate)) return candidate
+    }
+    return "${baseName}_${UUID.randomUUID().toString().take(8)}"
+  }
+
+  private fun isDisplayNameTaken(displayName: String): Boolean {
+    if (originalCaptureFileFor(displayName).exists()) return true
+    if (File(legacyPhotosDir, "$displayName.jpg").exists()) return true
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      val existsInMediaStore =
+        runCatching {
+          val projection = arrayOf(MediaStore.Images.Media._ID)
+          val selection =
+            "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?"
+          val args = arrayOf("$displayName.jpg", "%Pictures/SHEER%")
+          context.contentResolver
+            .query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, projection, selection, args, null)
+            ?.use { cursor -> cursor.moveToFirst() }
+            ?: false
+        }.getOrDefault(false)
+      if (existsInMediaStore) return true
+    }
+    return false
+  }
 
   private fun saveToMediaStoreQPlus(
     sourceFile: File,
@@ -379,7 +442,13 @@ open class SheerGalleryRepository internal constructor(
             context.contentResolver.delete(photo.uri, null, null) > 0
           }
         if (deleted) {
-          runCatching { originalCaptureFileFor(photo.displayName).delete() }
+          runCatching {
+            val backupFile = originalCaptureFileFor(photo.displayName).canonicalFile
+            val expectedDir = originalsDir.canonicalFile
+            if (backupFile.parentFile == expectedDir && backupFile.isFile) {
+              backupFile.delete()
+            }
+          }
         }
         deleted
       }
@@ -609,17 +678,36 @@ open class SheerGalleryRepository internal constructor(
   companion object {
     private const val SHEER_DIRECTORY_NAME = "SHEER"
     private const val SHEER_FILENAME_PREFIX = "SHEER_"
-    private val LEGACY_CODE_REGEX = Regex("SHEER_(SH)(\\d{2})", RegexOption.IGNORE_CASE)
+    private val LEGACY_CODE_REGEX = Regex("SHEER_(SH)(\\d{2})(?:_|\\b)", RegexOption.IGNORE_CASE)
     private val CAMERA_NAME_REGEX =
-      Regex("SHEER_(JUNE|MABEL|FRANKIE)(?:_|\\b)", RegexOption.IGNORE_CASE)
+      Regex(
+        "SHEER_(NOKIA|JUNE|MABEL|FRANKIE|PICO04|PKTC|STR28|QCK400|AMB30|MDYX|SQ600|TOY120)(?:_|\\b)",
+        RegexOption.IGNORE_CASE,
+      )
+    private val NORMALIZED_PROFILE_CODES =
+      mapOf(
+        "NOKIA" to "Nokia",
+        "JUNE" to "June",
+        "MABEL" to "Mabel",
+        "FRANKIE" to "Frankie",
+        "PICO04" to "PICO-04",
+        "PKTC" to "PKT-C",
+        "STR28" to "STR-28",
+        "QCK400" to "QCK-400",
+        "AMB30" to "AMB-30",
+        "MDYX" to "MDY-X",
+        "SQ600" to "SQ-600",
+        "TOY120" to "TOY-120",
+      )
 
     fun parseProfileCode(displayName: String): String? {
       LEGACY_CODE_REGEX.find(displayName)?.let { match ->
         return "${match.groupValues[1].uppercase(Locale.US)}-${match.groupValues[2]}"
       }
       CAMERA_NAME_REGEX.find(displayName)?.let { match ->
-        return match.groupValues[1].lowercase(Locale.US)
-          .replaceFirstChar { it.titlecase(Locale.US) }
+        val token = match.groupValues[1].uppercase(Locale.US)
+        return NORMALIZED_PROFILE_CODES[token]
+          ?: token.lowercase(Locale.US).replaceFirstChar { it.titlecase(Locale.US) }
       }
       return null
     }

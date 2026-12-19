@@ -245,10 +245,11 @@ private fun SheerCameraCarouselItem(
         Image(
           painter = painterResource(id = camera.cameraBodyRes),
           contentDescription = null,
-          contentScale = ContentScale.Crop,
+          contentScale = ContentScale.Fit,
           modifier =
             Modifier
               .fillMaxSize()
+              .padding(horizontal = 2.dp, vertical = 1.dp)
               .alpha(if (isSelected) 1f else 0.82f),
         )
 

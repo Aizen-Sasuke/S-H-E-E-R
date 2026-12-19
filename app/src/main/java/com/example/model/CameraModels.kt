@@ -247,6 +247,7 @@ data class SheerSettings(
   val shutterSound: Boolean = true,
   val shutterBlink: Boolean = true,
   val antiFlickerMode: AntiFlickerMode = AntiFlickerMode.AUTO,
+  val photoSavingMode: PhotoSavingMode = PhotoSavingMode.SAVE_BOTH,
   val defaultAspectRatio: AspectRatioOption = AspectRatioOption.RATIO_4_3,
   val ivoryGallerySurface: Boolean = true,
 )

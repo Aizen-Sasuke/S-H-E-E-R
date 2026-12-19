@@ -759,3 +759,36 @@ enum class AntiFlickerMode(
       entries.firstOrNull { it.key == raw } ?: AUTO
   }
 }
+
+// ---------------------------------------------------------------------------
+// 7. Photo Saving Mode (Original Backup Preference)
+// ---------------------------------------------------------------------------
+
+/**
+ * Controls whether SHEER stores an untouched original backup alongside each processed frame.
+ * Defaults to [SAVE_BOTH] so existing users preserve comparison behavior on upgrade.
+ */
+enum class PhotoSavingMode(
+  val key: String,
+  val label: String,
+  val description: String,
+) {
+  SAVE_BOTH(
+    key = "both",
+    label = "Save both",
+    description = "Keeps an original backup for side-by-side comparison alongside the filtered photo",
+  ),
+  FILTERED_ONLY(
+    key = "filtered_only",
+    label = "Save filtered only",
+    description = "Saves only the processed photo to minimize storage usage",
+  );
+
+  val shouldSaveOriginalBackup: Boolean
+    get() = this == SAVE_BOTH
+
+  companion object {
+    fun fromKey(raw: String?): PhotoSavingMode =
+      entries.firstOrNull { it.key == raw } ?: SAVE_BOTH
+  }
+}

@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.FlashOn
 import androidx.compose.material.icons.outlined.GridOn
 import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Vibration
 import androidx.compose.material.icons.outlined.WbIncandescent
 import androidx.compose.material3.Icon
@@ -49,6 +50,7 @@ import com.example.model.AspectRatioOption
 import com.example.model.CaptureResolutionPreset
 import com.example.model.CompositionGridMode
 import com.example.model.GoldenSpiralOrientation
+import com.example.model.PhotoSavingMode
 import com.example.model.SheerResolutionResolver
 import com.example.model.SheerSettings
 import com.example.model.SupportedResolution
@@ -77,12 +79,14 @@ fun SettingsScreen(
   supportedResolutions: List<SupportedResolution> = emptyList(),
   activeAspectRatio: AspectRatioOption = settings.defaultAspectRatio,
   onUpdateAntiFlickerMode: (AntiFlickerMode) -> Unit = {},
+  onUpdatePhotoSavingMode: (PhotoSavingMode) -> Unit = {},
 ) {
   var showAspectSheet by remember { mutableStateOf(false) }
   var showGridSheet by remember { mutableStateOf(false) }
   var showSpiralSheet by remember { mutableStateOf(false) }
   var showResolutionSheet by remember { mutableStateOf(false) }
   var showAntiFlickerSheet by remember { mutableStateOf(false) }
+  var showPhotoSavingSheet by remember { mutableStateOf(false) }
 
   val evaluatedPresets =
     remember(supportedResolutions, activeAspectRatio) {
@@ -229,8 +233,20 @@ fun SettingsScreen(
             icon = Icons.Outlined.WbIncandescent,
             trailingValue = settings.antiFlickerMode.label,
             onClick = { showAntiFlickerSheet = true },
-            showDivider = false,
             testTag = "settings_antiflicker_row",
+          )
+          SheerSettingsRow(
+            title = stringResource(R.string.settings_photo_saving_title),
+            subtitle = stringResource(R.string.settings_photo_saving_subtitle),
+            icon = Icons.Outlined.Save,
+            trailingValue =
+              stringResource(
+                if (settings.photoSavingMode == PhotoSavingMode.SAVE_BOTH) R.string.saving_mode_both_title
+                else R.string.saving_mode_filtered_title,
+              ),
+            onClick = { showPhotoSavingSheet = true },
+            showDivider = false,
+            testTag = "settings_photo_saving_row",
           )
 
           Spacer(modifier = Modifier.height(SheerTheme.spacing.dp24))
@@ -399,6 +415,39 @@ fun SettingsScreen(
               onClick = {
                 onUpdateAntiFlickerMode(mode)
                 showAntiFlickerSheet = false
+              },
+            )
+          }
+        }
+      }
+    }
+
+    if (showPhotoSavingSheet) {
+      SheerBottomSheet(
+        title = stringResource(R.string.settings_photo_saving_title),
+        onDismissRequest = { showPhotoSavingSheet = false },
+      ) {
+        Column(verticalArrangement = Arrangement.spacedBy(SheerTheme.spacing.dp8)) {
+          Text(
+            text = stringResource(R.string.settings_photo_saving_sheet_note),
+            style = SheerTheme.typography.metadata,
+            color = SheerColors.MutedGrey,
+          )
+          PhotoSavingMode.entries.forEach { mode ->
+            val titleRes =
+              if (mode == PhotoSavingMode.SAVE_BOTH) R.string.saving_mode_both_title
+              else R.string.saving_mode_filtered_title
+            val descRes =
+              if (mode == PhotoSavingMode.SAVE_BOTH) R.string.saving_mode_both_desc
+              else R.string.saving_mode_filtered_desc
+            SheetOptionCard(
+              title = stringResource(titleRes),
+              subtitle = stringResource(descRes),
+              selected = mode == settings.photoSavingMode,
+              testTag = "sheet_saving_${mode.key}",
+              onClick = {
+                onUpdatePhotoSavingMode(mode)
+                showPhotoSavingSheet = false
               },
             )
           }

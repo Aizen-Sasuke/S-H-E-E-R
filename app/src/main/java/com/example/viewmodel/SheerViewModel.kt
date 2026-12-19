@@ -142,6 +142,8 @@ class SheerViewModel internal constructor(
     get() = shutterSoundPlayer.isSystemShutterSoundMandatory
 
   @Volatile private var latestShutterSoundEnabled: Boolean = true
+  @Volatile private var latestPhotoSavingMode: com.example.model.PhotoSavingMode =
+    com.example.model.PhotoSavingMode.SAVE_BOTH
   @Volatile private var hasUserSelectedPreset: Boolean = false
   private val zoomThrottler = ZoomRequestThrottler()
   private var lastGoodRearCameraId: String? = null
@@ -155,6 +157,7 @@ class SheerViewModel internal constructor(
     viewModelScope.launch {
       settingsRepository.settingsFlow.collect { latest ->
         latestShutterSoundEnabled = latest.shutterSound
+        latestPhotoSavingMode = latest.photoSavingMode
         cameraController.setAntiFlickerMode(latest.antiFlickerMode)
       }
     }
@@ -171,6 +174,7 @@ class SheerViewModel internal constructor(
     viewModelScope.launch {
       val initialSettings = settingsRepository.settingsFlow.first()
       latestShutterSoundEnabled = initialSettings.shutterSound
+      latestPhotoSavingMode = initialSettings.photoSavingMode
       val initialPreset = settingsRepository.selectedPresetIdFlow.first()
       if (!hasUserSelectedPreset) {
         _uiState.update {
@@ -561,6 +565,7 @@ class SheerViewModel internal constructor(
                 presetName = currentPreset.name,
                 targetAspectRatio = captureAspect,
                 imagingProfile = captureProfile,
+                photoSavingMode = latestPhotoSavingMode,
               )
             _uiState.update { state ->
               val updated = listOf(savedPhoto) + state.photos.filterNot { it.id == savedPhoto.id }
@@ -895,6 +900,12 @@ class SheerViewModel internal constructor(
   fun updateAntiFlickerMode(mode: AntiFlickerMode) {
     cameraController.setAntiFlickerMode(mode)
     viewModelScope.launch { settingsRepository.updateAntiFlickerMode(mode) }
+    _hapticEvents.tryEmit(SheerHapticCue.SELECTION_TICK)
+  }
+
+  fun updatePhotoSavingMode(mode: com.example.model.PhotoSavingMode) {
+    latestPhotoSavingMode = mode
+    viewModelScope.launch { settingsRepository.updatePhotoSavingMode(mode) }
     _hapticEvents.tryEmit(SheerHapticCue.SELECTION_TICK)
   }
 

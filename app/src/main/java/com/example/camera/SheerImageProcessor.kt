@@ -63,7 +63,14 @@ object SheerImageProcessor {
       return bounds.outWidth to bounds.outHeight
     }
 
-    override fun decodeFull(file: File): Bitmap? = BitmapFactory.decodeFile(file.absolutePath)
+    override fun decodeFull(file: File): Bitmap? {
+      val opts =
+        BitmapFactory.Options().apply {
+          inMutable = true
+          inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+      return BitmapFactory.decodeFile(file.absolutePath, opts)
+    }
 
     override fun decodeRegion(file: File, rect: Rect): Bitmap? = decodeRegionOrFallback(file, rect)
   }
@@ -378,7 +385,12 @@ object SheerImageProcessor {
               BitmapRegionDecoder.newInstance(sourceFile.absolutePath, false)
             }
           try {
-            decoder.decodeRegion(rawRect, BitmapFactory.Options())
+            val regionOpts =
+              BitmapFactory.Options().apply {
+                inMutable = true
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+              }
+            decoder.decodeRegion(rawRect, regionOpts)
           } finally {
             decoder.recycle()
           }
@@ -387,7 +399,12 @@ object SheerImageProcessor {
 
     if (regionDecoded != null) return regionDecoded
 
-    val fullBitmap = BitmapFactory.decodeFile(sourceFile.absolutePath) ?: return null
+    val fallbackOpts =
+      BitmapFactory.Options().apply {
+        inMutable = true
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+      }
+    val fullBitmap = BitmapFactory.decodeFile(sourceFile.absolutePath, fallbackOpts) ?: return null
     val safeLeft = rawRect.left.coerceIn(0, (fullBitmap.width - 1).coerceAtLeast(0))
     val safeTop = rawRect.top.coerceIn(0, (fullBitmap.height - 1).coerceAtLeast(0))
     val safeWidth = rawRect.width().coerceIn(1, fullBitmap.width - safeLeft)

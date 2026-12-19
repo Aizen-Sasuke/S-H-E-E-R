@@ -395,7 +395,7 @@ class SheerImagingEngineTest {
   }
 
   @Test
-  fun `gallery repository cleans temps and preserves backup on SH-02 processing failure`() =
+  fun `gallery repository cleans temps and leaves no orphaned backup on SH-02 processing failure`() =
     runBlocking {
       val context = ApplicationProvider.getApplicationContext<Context>()
       val originalsDir = File(context.filesDir, "sheer_originals")
@@ -434,8 +434,8 @@ class SheerImagingEngineTest {
       assertTrue("All temporary cache files must be cleaned up", leftoverCacheFiles.isEmpty())
       val savedOutputs = photosDir.listFiles().orEmpty()
       assertTrue("Failed SH-02 must never save an output photo", savedOutputs.isEmpty())
-      val backups = originalsDir.listFiles()?.filter { it.extension == "jpg" }.orEmpty()
-      assertEquals("Valid non-empty pre-effect backup should be preserved", 1, backups.size)
+      val backups = originalsDir.listFiles().orEmpty()
+      assertEquals("Failed capture must leave zero orphaned backup or staged temp files", 0, backups.size)
     }
 
   @Test

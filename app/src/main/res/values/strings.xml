@@ -164,4 +164,14 @@
     <string name="lens_logical_switch_hint">Logical multi-camera zoom target</string>
     <string name="settings_antiflicker_title">Anti-flicker</string>
     <string name="settings_antiflicker_subtitle">Reduces banding under 50 Hz or 60 Hz artificial lighting</string>
+
+    <!-- Phase 7: Collection Accessibility & Photo Saving Preference -->
+    <string name="cd_preview_camera_sample">Preview %1$s sample frame</string>
+    <string name="settings_photo_saving_title">Photo saving</string>
+    <string name="settings_photo_saving_subtitle">Choose whether to keep an untouched original backup</string>
+    <string name="settings_photo_saving_sheet_note">Applies to new captures only. Existing photos and backups are never modified.</string>
+    <string name="saving_mode_both_title">Save both</string>
+    <string name="saving_mode_both_desc">Keeps an original backup for side-by-side comparison alongside the filtered photo</string>
+    <string name="saving_mode_filtered_title">Save filtered only</string>
+    <string name="saving_mode_filtered_desc">Saves only the processed photo to minimize storage usage</string>
 </resources>
