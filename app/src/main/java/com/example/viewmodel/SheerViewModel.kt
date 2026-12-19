@@ -577,6 +577,9 @@ class SheerViewModel internal constructor(
               )
             }
             _hapticEvents.tryEmit(SheerHapticCue.CAPTURE_SUCCESS)
+          } catch (cancel: kotlinx.coroutines.CancellationException) {
+            tempCaptureFile.delete()
+            throw cancel
           } catch (t: Throwable) {
             tempCaptureFile.delete()
             _uiState.update {

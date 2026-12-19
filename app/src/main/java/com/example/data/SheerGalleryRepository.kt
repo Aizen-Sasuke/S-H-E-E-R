@@ -20,12 +20,29 @@ import com.example.model.PhotoSavingMode
 import com.example.model.SheerPhoto
 import com.example.model.SheerPhotoMetadataFormatter
 import java.io.File
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+class OriginalBackupException(
+  message: String,
+  cause: Throwable? = null,
+) : IllegalStateException(message, cause)
+
+internal interface BackupStorageOps {
+  fun stageBackup(source: File, stagedDest: File)
+
+  fun promoteBackup(staged: File, destination: File, expectedDir: File)
+}
+
+internal interface SavedPhotoRollbackOps {
+  fun rollbackPhoto(photo: SheerPhoto): Boolean
+}
 
 data class BulkDeleteResult(
   val deletedPhotos: List<SheerPhoto>,
@@ -49,9 +66,56 @@ data class BulkDeleteResult(
 open class SheerGalleryRepository internal constructor(
   private val context: Context,
   private val imageDecoder: JpegImageDecoder,
+  private val backupOps: BackupStorageOps = DefaultBackupStorageOps,
+  private val rollbackOps: SavedPhotoRollbackOps? = null,
 ) {
 
   constructor(context: Context) : this(context, SheerImageProcessor.SystemJpegImageDecoder)
+
+  private object DefaultBackupStorageOps : BackupStorageOps {
+    override fun stageBackup(source: File, stagedDest: File) {
+      if (!source.isFile || source.length() <= 0L) {
+        throw IOException("Source capture file is missing or empty.")
+      }
+      source.copyTo(stagedDest, overwrite = true)
+      if (!stagedDest.isFile || stagedDest.length() != source.length()) {
+        throw IOException("Staged original backup could not be verified.")
+      }
+    }
+
+    override fun promoteBackup(staged: File, destination: File, expectedDir: File) {
+      val canonicalExpectedDir = expectedDir.canonicalFile
+      val canonicalDest = destination.canonicalFile
+      if (canonicalDest.parentFile != canonicalExpectedDir) {
+        throw IOException("Backup destination escapes originals directory.")
+      }
+      if (!staged.isFile || staged.length() <= 0L) {
+        throw IOException("Staged original backup is missing or empty.")
+      }
+      if (canonicalDest.exists()) {
+        throw IOException("Backup destination already exists: ${canonicalDest.name}")
+      }
+      val expectedBytes = staged.length()
+      if (!staged.renameTo(canonicalDest)) {
+        var copied = false
+        try {
+          staged.copyTo(canonicalDest, overwrite = false)
+          if (!canonicalDest.isFile || canonicalDest.length() != expectedBytes) {
+            throw IOException("Promoted original backup could not be verified.")
+          }
+          copied = true
+        } finally {
+          if (!copied && canonicalDest.exists()) {
+            canonicalDest.delete()
+          }
+        }
+        staged.delete()
+      }
+      if (!canonicalDest.isFile || canonicalDest.length() != expectedBytes) {
+        throw IOException("Promoted original backup failed integrity check.")
+      }
+    }
+  }
 
   private val legacyPhotosDir: File
     get() = File(context.filesDir, "sheer_photos").apply { if (!exists()) mkdirs() }
@@ -160,6 +224,9 @@ open class SheerGalleryRepository internal constructor(
       val croppedTemp = File(context.cacheDir, "sheer_processed_${UUID.randomUUID()}.jpg")
       var backupTmp: File? = null
       var targetBackupFile: File? = null
+      var savedPhoto: SheerPhoto? = null
+      var backupPromoted = false
+      var rollbackAttempted = false
       try {
         val timestampMs = System.currentTimeMillis()
         val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(timestampMs))
@@ -168,24 +235,30 @@ open class SheerGalleryRepository internal constructor(
 
         val shouldCreateBackup =
           photoSavingMode.shouldSaveOriginalBackup &&
-            !imagingProfile.isIdentity &&
-            tempCaptureFile.exists() &&
-            tempCaptureFile.length() > 0L
+            !imagingProfile.isIdentity
 
         if (shouldCreateBackup) {
+          if (!tempCaptureFile.isFile || tempCaptureFile.length() <= 0L) {
+            throw OriginalBackupException(
+              "Unable to save original backup because the captured image is unavailable.",
+            )
+          }
           val backupFile = originalCaptureFileFor(displayName)
           val stagedBackup = File(originalsDir, ".${backupFile.name}.${System.nanoTime()}.tmp")
-          val copied =
-            runCatching {
-              tempCaptureFile.copyTo(stagedBackup, overwrite = true)
-              stagedBackup.exists() && stagedBackup.length() > 0L
-            }.getOrDefault(false)
-          if (copied) {
-            backupTmp = stagedBackup
-            targetBackupFile = backupFile
-          } else {
+          backupTmp = stagedBackup
+          try {
+            backupOps.stageBackup(tempCaptureFile, stagedBackup)
+          } catch (cancel: CancellationException) {
+            throw cancel
+          } catch (t: Throwable) {
             stagedBackup.delete()
+            backupTmp = null
+            throw OriginalBackupException(
+              "Unable to save original backup. Capture was canceled and your saving mode was not changed.",
+              t,
+            )
           }
+          targetBackupFile = backupFile
         }
 
         val profileLabel =
@@ -221,7 +294,7 @@ open class SheerGalleryRepository internal constructor(
         val sizeBytes = sourceToPersist.length()
         val resolvedProfileCode = parseProfileCode(displayName) ?: presetCode
 
-        val savedPhoto =
+        val persisted =
           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             saveToMediaStoreQPlus(
               sourceFile = sourceToPersist,
@@ -242,33 +315,91 @@ open class SheerGalleryRepository internal constructor(
               profileCode = resolvedProfileCode,
             )
           }
+        savedPhoto = persisted
 
         // Promote the staged original backup ONLY after the filtered photo is durably saved.
-        val staged = backupTmp
-        val destination = targetBackupFile
-        if (staged != null && destination != null && staged.exists()) {
-          runCatching {
-            val expectedDir = originalsDir.canonicalFile
-            val canonicalDest = destination.canonicalFile
-            if (canonicalDest.parentFile == expectedDir) {
-              if (canonicalDest.exists()) canonicalDest.delete()
-              if (!staged.renameTo(canonicalDest)) {
-                staged.copyTo(canonicalDest, overwrite = true)
-                staged.delete()
+        // In SAVE_BOTH, failure to retain the backup rolls back the newly saved photo and fails.
+        if (shouldCreateBackup) {
+          val staged = backupTmp
+          val destination = targetBackupFile
+          if (staged == null || destination == null) {
+            rollbackAttempted = true
+            val rolledBack = safeRollbackSavedPhoto(persisted)
+            throw OriginalBackupException(rollbackFailureMessage(rolledBack))
+          }
+          val expectedDir = originalsDir.canonicalFile
+          val destExistedBefore = runCatching { destination.canonicalFile.exists() }.getOrDefault(true)
+          try {
+            backupOps.promoteBackup(staged, destination, expectedDir)
+            backupPromoted = true
+          } catch (t: Throwable) {
+            if (!destExistedBefore) {
+              runCatching {
+                val canonicalDest = destination.canonicalFile
+                if (canonicalDest.parentFile == expectedDir && canonicalDest.isFile) {
+                  canonicalDest.delete()
+                }
               }
             }
-          }.onFailure {
-            staged.delete()
+            rollbackAttempted = true
+            val rolledBack = safeRollbackSavedPhoto(persisted)
+            if (t is CancellationException) throw t
+            throw OriginalBackupException(rollbackFailureMessage(rolledBack), t)
           }
         }
 
-        savedPhoto
+        persisted
+      } catch (cancel: CancellationException) {
+        val persisted = savedPhoto
+        if (persisted != null &&
+          photoSavingMode.shouldSaveOriginalBackup &&
+          !imagingProfile.isIdentity &&
+          !backupPromoted &&
+          !rollbackAttempted
+        ) {
+          rollbackAttempted = true
+          safeRollbackSavedPhoto(persisted)
+        }
+        throw cancel
       } finally {
         tempCaptureFile.delete()
         croppedTemp.delete()
         backupTmp?.delete()
       }
     }
+
+  private fun rollbackFailureMessage(rolledBack: Boolean): String =
+    if (rolledBack) {
+      "Unable to save original backup. The new photo was rolled back."
+    } else {
+      "Unable to save original backup, and the new photo could not be removed automatically. Please check your gallery."
+    }
+
+  /**
+   * Removes ONLY the newly saved photo record/file during a SAVE_BOTH rollback.
+   * Never touches `sheer_originals` so unrelated captures' backups are strictly protected.
+   */
+  private fun safeRollbackSavedPhoto(photo: SheerPhoto): Boolean {
+    return runCatching {
+        val overrideOps = rollbackOps
+        if (overrideOps != null) {
+          overrideOps.rollbackPhoto(photo)
+        } else {
+          deleteSavedPhotoOnly(photo)
+        }
+      }
+      .getOrDefault(false)
+  }
+
+  private fun deleteSavedPhotoOnly(photo: SheerPhoto): Boolean {
+    if (!isWithinSheerCollection(photo)) return false
+    return if (photo.uri.scheme == "file") {
+      val path = photo.uri.path ?: return false
+      File(path).canonicalFile.delete()
+    } else {
+      context.contentResolver.delete(photo.uri, null, null) > 0
+    }
+  }
 
   internal fun resolveUniqueDisplayName(baseName: String): String {
     if (!isDisplayNameTaken(baseName)) return baseName
