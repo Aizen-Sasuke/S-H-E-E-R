@@ -413,23 +413,68 @@ class SheerPhase7SavingAndCollectionTest {
           for (y in 0 until height) {
             val cyIdx = if (cellGrid != null) SheerToneMath.computeCellIndex(y, height, cells.second) else y
             for (x in 0 until width) {
-              val srcPixel =
+              val rawSrcPixel =
                 if (cellGrid != null) {
                   val cxIdx = SheerToneMath.computeCellIndex(x, width, cells.first)
                   cellGrid[cyIdx * cells.first + cxIdx]
                 } else {
                   base.getPixel(x, y)
                 }
-              val expected =
-                SheerToneMath.processArgbPixel(
-                  argb = srcPixel,
-                  x = x,
-                  y = y,
-                  spec = profile,
-                  scratchRgb = scratch,
-                  imageWidth = width,
-                  imageHeight = height,
-                )
+              val srcPixel =
+                if (cellGrid == null && profile.sharpening > 0.0001f && width > 1 && height > 1) {
+                  val lPx = base.getPixel((x - 1).coerceAtLeast(0), y)
+                  val rPx = base.getPixel((x + 1).coerceAtMost(width - 1), y)
+                  val uPx = base.getPixel(x, (y - 1).coerceAtLeast(0))
+                  val dPx = base.getPixel(x, (y + 1).coerceAtMost(height - 1))
+                  val sr =
+                    SheerToneMath.computeUnsharpChannel(
+                      ((rawSrcPixel ushr 16) and 0xFF) / 255f,
+                      ((lPx ushr 16) and 0xFF) / 255f,
+                      ((rPx ushr 16) and 0xFF) / 255f,
+                      ((uPx ushr 16) and 0xFF) / 255f,
+                      ((dPx ushr 16) and 0xFF) / 255f,
+                      profile.sharpening,
+                    )
+                  val sg =
+                    SheerToneMath.computeUnsharpChannel(
+                      ((rawSrcPixel ushr 8) and 0xFF) / 255f,
+                      ((lPx ushr 8) and 0xFF) / 255f,
+                      ((rPx ushr 8) and 0xFF) / 255f,
+                      ((uPx ushr 8) and 0xFF) / 255f,
+                      ((dPx ushr 8) and 0xFF) / 255f,
+                      profile.sharpening,
+                    )
+                  val sb =
+                    SheerToneMath.computeUnsharpChannel(
+                      (rawSrcPixel and 0xFF) / 255f,
+                      (lPx and 0xFF) / 255f,
+                      (rPx and 0xFF) / 255f,
+                      (uPx and 0xFF) / 255f,
+                      (dPx and 0xFF) / 255f,
+                      profile.sharpening,
+                    )
+                  val srF = sr
+                  val sgF = sg
+                  val sbF = sb
+                  val outRgb = FloatArray(3)
+                  SheerToneMath.processRgbInto(srF, sgF, sbF, x, y, profile, outRgb, width, height)
+                  val a = (rawSrcPixel ushr 24) and 0xFF
+                  val ir = (outRgb[0] * 255.0f + 0.5f).toInt().coerceIn(0, 255)
+                  val ig = (outRgb[1] * 255.0f + 0.5f).toInt().coerceIn(0, 255)
+                  val ib = (outRgb[2] * 255.0f + 0.5f).toInt().coerceIn(0, 255)
+                  (a shl 24) or (ir shl 16) or (ig shl 8) or ib
+                } else {
+                  SheerToneMath.processArgbPixel(
+                    argb = rawSrcPixel,
+                    x = x,
+                    y = y,
+                    spec = profile,
+                    scratchRgb = scratch,
+                    imageWidth = width,
+                    imageHeight = height,
+                  )
+                }
+              val expected = srcPixel
               val actual = actualBmp.getPixel(x, y)
               val dr = abs(((actual ushr 16) and 0xFF) - ((expected ushr 16) and 0xFF))
               val dg = abs(((actual ushr 8) and 0xFF) - ((expected ushr 8) and 0xFF))

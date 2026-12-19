@@ -16,6 +16,17 @@ object SheerToneMath {
   const val REFERENCE_PIXEL_LONG_EDGE = 900.0f
   private const val MIN_PIXEL_CELLS = 16
 
+  // Shared 5-tap cross unsharp mask constants (matching GLSL FRAGMENT_SHADER).
+  const val SHARPEN_GAIN = 0.90f
+  const val SHARPEN_DELTA_CLAMP = 0.18f
+
+  // Deterministic chroma noise coordinate offsets (matching GLSL FRAGMENT_SHADER).
+  const val CHROMA_R_OFFSET_X = 37.0f
+  const val CHROMA_R_OFFSET_Y = 17.0f
+  const val CHROMA_B_OFFSET_X = 13.0f
+  const val CHROMA_B_OFFSET_Y = 61.0f
+  const val CHROMA_GREEN_COUNTER = -0.35f
+
   /**
    * Computes a resolution-independent pixelation grid (cellsX, cellsY) so preview and
    * full-resolution captures produce perceptually identical block density across 720p, 1080p,
@@ -185,6 +196,64 @@ object SheerToneMath {
     val raw = sin(dot) * 43758.547f
     val frac = raw - kotlin.math.floor(raw)
     return frac * 2.0f - 1.0f
+  }
+
+  /**
+   * Deterministic spatial hash at an offset coordinate in [-1f, 1f], matching GLSL
+   * `hashSigned(pixelCoord + vec2(offsetX, offsetY))` for independent chroma speckle.
+   */
+  fun spatialHashSignedOffset(
+    x: Int,
+    y: Int,
+    offsetX: Float,
+    offsetY: Float,
+  ): Float {
+    val dot = (x + offsetX) * 12.9898f + (y + offsetY) * 78.233f
+    val raw = sin(dot) * 43758.547f
+    val frac = raw - kotlin.math.floor(raw)
+    return frac * 2.0f - 1.0f
+  }
+
+  /**
+   * Luminance noise weighting envelope:
+   * - `shadowNoiseBoost == 0`: midtone-centered film grain (`0.30 + 0.70*(1 - |2y - 1|)`)
+   * - `shadowNoiseBoost == 1`: shadow-weighted digital CCD read/shot noise (`0.18 + 0.82*(1 - y)^2`)
+   */
+  fun computeNoiseEnvelope(luma: Float, shadowNoiseBoost: Float): Float {
+    val midtoneEnv = 0.30f + 0.70f * (1.0f - abs(2.0f * luma - 1.0f))
+    if (shadowNoiseBoost <= 0.0001f) return midtoneEnv
+    val inv = 1.0f - luma
+    val shadowEnv = 0.18f + 0.82f * inv * inv
+    return midtoneEnv + (shadowEnv - midtoneEnv) * shadowNoiseBoost.coerceIn(0f, 1f)
+  }
+
+  /**
+   * Shadow-weighted envelope for digital CCD chroma speckle so color noise concentrates in dark
+   * regions instead of polluting bright skies or neutral highlights.
+   */
+  fun computeChromaNoiseEnvelope(luma: Float): Float {
+    val inv = 1.0f - luma
+    return 0.28f + 0.72f * inv * inv
+  }
+
+  /**
+   * Halo-clamped 5-tap cross unsharp mask on one normalized channel `[0f, 1f]`.
+   * Leaves flat regions strictly unchanged (`delta == 0`).
+   * Adapted conceptually from GPUImageSharpenFilter (Apache-2.0).
+   */
+  fun computeUnsharpChannel(
+    center: Float,
+    left: Float,
+    right: Float,
+    up: Float,
+    down: Float,
+    sharpening: Float,
+  ): Float {
+    if (sharpening <= 0.0001f) return center.coerceIn(0f, 1f)
+    val neighborAvg = 0.25f * (left + right + up + down)
+    val delta = ((center - neighborAvg) * (sharpening * SHARPEN_GAIN))
+      .coerceIn(-SHARPEN_DELTA_CLAMP, SHARPEN_DELTA_CLAMP)
+    return (center + delta).coerceIn(0f, 1f)
   }
 
   fun applyWhiteBalance(
@@ -410,9 +479,9 @@ object SheerToneMath {
         tone = (tone * computeVignetteFactor(x, y, imageWidth, imageHeight, spec.vignette)).coerceIn(0f, 1f)
       }
       if (spec.sensorNoiseAmount > 0f) {
-        val midtoneEnvelope = 0.30f + 0.70f * (1.0f - abs(2.0f * tone - 1.0f))
+        val noiseEnv = computeNoiseEnvelope(tone, spec.shadowNoiseBoost)
         val blackWhiteGuard = (tone * 8.0f).coerceAtMost(1f) * ((1.0f - tone) * 8.0f).coerceAtMost(1f)
-        val noise = spatialHashSigned(x, y) * spec.sensorNoiseAmount * midtoneEnvelope * blackWhiteGuard
+        val noise = spatialHashSigned(x, y) * spec.sensorNoiseAmount * noiseEnv * blackWhiteGuard
         tone = (tone + noise).coerceIn(0f, 1f)
       }
       outRgb[0] = tone
@@ -471,14 +540,29 @@ object SheerToneMath {
       curB = (curB * vig).coerceIn(0f, 1f)
     }
 
-    if (spec.sensorNoiseAmount > 0f) {
+    if (spec.sensorNoiseAmount > 0f || spec.chromaNoiseAmount > 0f) {
       val luma = (0.2126f * curR + 0.7152f * curG + 0.0722f * curB).coerceIn(0f, 1f)
-      val midtoneEnvelope = 0.30f + 0.70f * (1.0f - abs(2.0f * luma - 1.0f))
       val blackWhiteGuard = (luma * 8.0f).coerceAtMost(1f) * ((1.0f - luma) * 8.0f).coerceAtMost(1f)
-      val noise = spatialHashSigned(x, y) * spec.sensorNoiseAmount * midtoneEnvelope * blackWhiteGuard
-      curR = (curR + noise).coerceIn(0f, 1f)
-      curG = (curG + noise).coerceIn(0f, 1f)
-      curB = (curB + noise).coerceIn(0f, 1f)
+      val lumaNoise =
+        if (spec.sensorNoiseAmount > 0f) {
+          val noiseEnv = computeNoiseEnvelope(luma, spec.shadowNoiseBoost)
+          spatialHashSigned(x, y) * spec.sensorNoiseAmount * noiseEnv * blackWhiteGuard
+        } else {
+          0f
+        }
+      if (spec.chromaNoiseAmount > 0f) {
+        val chromaAmp = spec.chromaNoiseAmount * computeChromaNoiseEnvelope(luma) * blackWhiteGuard
+        val dR = spatialHashSignedOffset(x, y, CHROMA_R_OFFSET_X, CHROMA_R_OFFSET_Y) * chromaAmp
+        val dB = spatialHashSignedOffset(x, y, CHROMA_B_OFFSET_X, CHROMA_B_OFFSET_Y) * chromaAmp
+        val dG = CHROMA_GREEN_COUNTER * (dR + dB)
+        curR = (curR + lumaNoise + dR).coerceIn(0f, 1f)
+        curG = (curG + lumaNoise + dG).coerceIn(0f, 1f)
+        curB = (curB + lumaNoise + dB).coerceIn(0f, 1f)
+      } else {
+        curR = (curR + lumaNoise).coerceIn(0f, 1f)
+        curG = (curG + lumaNoise).coerceIn(0f, 1f)
+        curB = (curB + lumaNoise).coerceIn(0f, 1f)
+      }
     }
 
     outRgb[0] = curR

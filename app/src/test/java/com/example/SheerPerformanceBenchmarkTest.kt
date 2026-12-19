@@ -221,10 +221,24 @@ class SheerPerformanceBenchmarkTest {
     if (rt.maxMemory() >= 512L * 1024L * 1024L) {
       benchmarkProfile("June (12MP mutable)", june, 4000, 3000, immutableInput = false, warmupRuns = 1, measuredRuns = 3)
       benchmarkProfile("Pico 04 (12MP mutable)", pico04, 4000, 3000, immutableInput = false, warmupRuns = 1, measuredRuns = 3)
-      // Verify no accidental mismatch with reference point samples
+      // Verify no accidental mismatch with reference point samples (exact 0-LSB parity)
       val sample = buildSyntheticBitmap(160, 120)
       val out = SheerBitmapEffectProcessor.applyInPlace(sample.copy(Bitmap.Config.ARGB_8888, true), nokia)
-      val expectedCenter = SheerToneMath.processArgbPixel(sample.getPixel(80, 60), 80, 60, nokia, imageWidth = 160, imageHeight = 120)
+      val cPx = sample.getPixel(80, 60)
+      val lPx = sample.getPixel(79, 60)
+      val rPx = sample.getPixel(81, 60)
+      val uPx = sample.getPixel(80, 59)
+      val dPx = sample.getPixel(80, 61)
+      val sr = SheerToneMath.computeUnsharpChannel(((cPx ushr 16) and 0xFF) / 255f, ((lPx ushr 16) and 0xFF) / 255f, ((rPx ushr 16) and 0xFF) / 255f, ((uPx ushr 16) and 0xFF) / 255f, ((dPx ushr 16) and 0xFF) / 255f, nokia.sharpening)
+      val sg = SheerToneMath.computeUnsharpChannel(((cPx ushr 8) and 0xFF) / 255f, ((lPx ushr 8) and 0xFF) / 255f, ((rPx ushr 8) and 0xFF) / 255f, ((uPx ushr 8) and 0xFF) / 255f, ((dPx ushr 8) and 0xFF) / 255f, nokia.sharpening)
+      val sb = SheerToneMath.computeUnsharpChannel((cPx and 0xFF) / 255f, (lPx and 0xFF) / 255f, (rPx and 0xFF) / 255f, (uPx and 0xFF) / 255f, (dPx and 0xFF) / 255f, nokia.sharpening)
+      val expRgb = FloatArray(3)
+      SheerToneMath.processRgbInto(sr, sg, sb, 80, 60, nokia, expRgb, 160, 120)
+      val expectedCenter =
+        (0xFF shl 24) or
+          ((expRgb[0] * 255f + 0.5f).toInt().coerceIn(0, 255) shl 16) or
+          ((expRgb[1] * 255f + 0.5f).toInt().coerceIn(0, 255) shl 8) or
+          (expRgb[2] * 255f + 0.5f).toInt().coerceIn(0, 255)
       val actualCenter = out.getPixel(80, 60)
       val diffR = abs(((actualCenter ushr 16) and 0xFF) - ((expectedCenter ushr 16) and 0xFF))
       val diffG = abs(((actualCenter ushr 8) and 0xFF) - ((expectedCenter ushr 8) and 0xFF))

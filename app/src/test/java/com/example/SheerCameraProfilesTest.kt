@@ -316,7 +316,7 @@ class SheerCameraProfilesTest {
     val gpuOut = FloatArray(3)
 
     profiles.forEach { profile ->
-      val noiseFreeProfile = profile.copy(sensorNoiseAmount = 0f)
+      val noiseFreeProfile = profile.copy(sensorNoiseAmount = 0f, chromaNoiseAmount = 0f)
       val lut = profile.lut!!.lut
       val atlas = lut.toRgbaByteBuffer()
       var maxDelta = 0f
@@ -325,7 +325,7 @@ class SheerCameraProfilesTest {
         for (g in steps) {
           for (b in steps) {
             SheerToneMath.processRgbInto(r, g, b, 17, 29, noiseFreeProfile, cpuOut)
-            simulateFragmentShader(profile.copy(sensorNoiseAmount = 0f), atlas, r, g, b, gpuOut)
+            simulateFragmentShader(noiseFreeProfile, atlas, r, g, b, gpuOut)
             for (c in 0..2) {
               val diff = abs(cpuOut[c] - gpuOut[c])
               if (diff > maxDelta) maxDelta = diff
@@ -344,7 +344,7 @@ class SheerCameraProfilesTest {
       // With active sensor noise, CPU & GPU stay within 8-bit LUT precision + bounded noise envelope
       val (nr, ng, nb) = SheerToneMath.processRgbNormalized(0.55f, 0.45f, 0.38f, 17, 29, profile)
       simulateFragmentShader(profile, atlas, 0.55f, 0.45f, 0.38f, gpuOut, pixelX = 17, pixelY = 29)
-      val noiseBound = 0.008f + 2.0f * profile.sensorNoiseAmount
+      val noiseBound = 0.008f + 2.0f * (profile.sensorNoiseAmount + profile.chromaNoiseAmount)
       assertEquals(nr, gpuOut[0], noiseBound)
       assertEquals(ng, gpuOut[1], noiseBound)
       assertEquals(nb, gpuOut[2], noiseBound)
@@ -660,18 +660,47 @@ class SheerCameraProfilesTest {
       }
     }
 
-    if (profile.sensorNoiseAmount > 0f) {
+    if (profile.sensorNoiseAmount > 0f || profile.chromaNoiseAmount > 0f) {
       val luma = (0.2126f * curR + 0.7152f * curG + 0.0722f * curB).coerceIn(0f, 1f)
-      val midtoneEnv = 0.30f + 0.70f * (1.0f - abs(2.0f * luma - 1.0f))
       val guard = min(luma * 8.0f, 1.0f) * min((1.0f - luma) * 8.0f, 1.0f)
-      val noise =
-        SheerToneMath.spatialHashSigned(pixelX, pixelY) *
-          profile.sensorNoiseAmount *
-          midtoneEnv *
-          guard
-      curR = (curR + noise).coerceIn(0f, 1f)
-      curG = (curG + noise).coerceIn(0f, 1f)
-      curB = (curB + noise).coerceIn(0f, 1f)
+      val lumaNoise =
+        if (profile.sensorNoiseAmount > 0f) {
+          val noiseEnv = SheerToneMath.computeNoiseEnvelope(luma, profile.shadowNoiseBoost)
+          SheerToneMath.spatialHashSigned(pixelX, pixelY) *
+            profile.sensorNoiseAmount *
+            noiseEnv *
+            guard
+        } else {
+          0f
+        }
+      if (profile.chromaNoiseAmount > 0f) {
+        val chromaAmp =
+          profile.chromaNoiseAmount *
+            SheerToneMath.computeChromaNoiseEnvelope(luma) *
+            guard
+        val dR =
+          SheerToneMath.spatialHashSignedOffset(
+            pixelX,
+            pixelY,
+            SheerToneMath.CHROMA_R_OFFSET_X,
+            SheerToneMath.CHROMA_R_OFFSET_Y,
+          ) * chromaAmp
+        val dB =
+          SheerToneMath.spatialHashSignedOffset(
+            pixelX,
+            pixelY,
+            SheerToneMath.CHROMA_B_OFFSET_X,
+            SheerToneMath.CHROMA_B_OFFSET_Y,
+          ) * chromaAmp
+        val dG = SheerToneMath.CHROMA_GREEN_COUNTER * (dR + dB)
+        curR = (curR + lumaNoise + dR).coerceIn(0f, 1f)
+        curG = (curG + lumaNoise + dG).coerceIn(0f, 1f)
+        curB = (curB + lumaNoise + dB).coerceIn(0f, 1f)
+      } else {
+        curR = (curR + lumaNoise).coerceIn(0f, 1f)
+        curG = (curG + lumaNoise).coerceIn(0f, 1f)
+        curB = (curB + lumaNoise).coerceIn(0f, 1f)
+      }
     }
 
     outRgb[0] = curR

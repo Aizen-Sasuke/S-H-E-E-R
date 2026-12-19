@@ -49,6 +49,8 @@ data class ImagingProfileSpec(
   val shadowLift: Float = 0.0f,
   val highlightRollOff: Float = 0.0f,
   val sensorNoiseAmount: Float = 0.0f,
+  val chromaNoiseAmount: Float = 0.0f,
+  val shadowNoiseBoost: Float = 0.0f,
   val sharpening: Float = 0.0f,
   val vignette: Float = 0.0f,
   val bloom: Float = 0.0f,
@@ -65,10 +67,18 @@ data class ImagingProfileSpec(
     require(highlightRollOff in 0.0f..2.0f) {
       "Highlight roll-off must be in 0.0..2.0 (was $highlightRollOff)"
     }
-    require(sensorNoiseAmount in 0.0f..0.15f) {
+    require(sensorNoiseAmount.isFinite() && sensorNoiseAmount in 0.0f..0.15f) {
       "Sensor noise must be in 0.0..0.15 (was $sensorNoiseAmount)"
     }
-    require(sharpening in 0.0f..1.0f) { "Sharpening must be in 0.0..1.0 (was $sharpening)" }
+    require(chromaNoiseAmount.isFinite() && chromaNoiseAmount in 0.0f..0.15f) {
+      "Chroma noise must be in 0.0..0.15 (was $chromaNoiseAmount)"
+    }
+    require(shadowNoiseBoost.isFinite() && shadowNoiseBoost in 0.0f..1.0f) {
+      "Shadow noise boost must be in 0.0..1.0 (was $shadowNoiseBoost)"
+    }
+    require(sharpening.isFinite() && sharpening in 0.0f..1.0f) {
+      "Sharpening must be in 0.0..1.0 (was $sharpening)"
+    }
     require(vignette in 0.0f..1.0f) { "Vignette must be in 0.0..1.0 (was $vignette)" }
     require(bloom in 0.0f..1.0f) { "Bloom must be in 0.0..1.0 (was $bloom)" }
     require(pixelScale.isFinite() && pixelScale in 1.0f..8.0f) {
@@ -88,6 +98,7 @@ data class ImagingProfileSpec(
           abs(shadowLift) < IDENTITY_EPSILON &&
           abs(highlightRollOff) < IDENTITY_EPSILON &&
           abs(sensorNoiseAmount) < IDENTITY_EPSILON &&
+          abs(chromaNoiseAmount) < IDENTITY_EPSILON &&
           abs(sharpening) < IDENTITY_EPSILON &&
           abs(vignette) < IDENTITY_EPSILON &&
           abs(bloom) < IDENTITY_EPSILON &&
@@ -167,7 +178,7 @@ object SheerImagingProfiles {
    * - Genuine black-and-white channel mix weighted for natural skin tones (R=0.34, G=0.54, B=0.12)
    * - Controlled punchy contrast (1.24) with soft shadow toe protection (0.025)
    * - Highlight shoulder roll-off (0.85) to preserve bright detail without harsh clipping
-   * - Restrained luminance-modulated digital sensor texture (0.022)
+   * - Classic midtone-weighted 400-speed luminance grain (0.024), zero chroma speckle, mild edge bite
    */
   val Mono400 =
     ImagingProfileSpec(
@@ -179,13 +190,17 @@ object SheerImagingProfiles {
       saturation = 0.0f,
       shadowLift = 0.025f,
       highlightRollOff = 0.85f,
-      sensorNoiseAmount = 0.022f,
+      sensorNoiseAmount = 0.024f,
+      chromaNoiseAmount = 0.0f,
+      shadowNoiseBoost = 0.0f,
+      sharpening = 0.14f,
     )
 
   /**
    * Nokia — Mid-2000s flagship mobile-camera personality inspired by early European cameraphones:
    * crisp cool-slate sky blues, restrained natural saturation, warm skin protection, faint navy
-   * shadow toe, gentle highlight bloom, and honest native resolution (no pixelation).
+   * shadow toe, light ISP edge sharpening, fine shadow-biased sensor noise with subtle chroma
+   * speckle, gentle highlight bloom, and honest native resolution (no pixelation).
    */
   fun nokiaProfile(lut: CubeLut): ImagingProfileSpec =
     ImagingProfileSpec(
@@ -198,13 +213,17 @@ object SheerImagingProfiles {
       tint = 0.00f,
       shadowLift = 0.014f,
       highlightRollOff = 0.42f,
-      sensorNoiseAmount = 0.018f,
+      sensorNoiseAmount = 0.016f,
+      chromaNoiseAmount = 0.006f,
+      shadowNoiseBoost = 0.65f,
+      sharpening = 0.28f,
       vignette = 0.12f,
       bloom = 0.04f,
       pixelScale = 1.0f,
       lut = LutGradeSpec(lut = lut, intensity = 1.0f),
     )
 
+  /** June — Clean daylight aluminum compact CCD: anchored blacks, gentle sharpening, minimal noise. */
   fun juneProfile(lut: CubeLut): ImagingProfileSpec =
     ImagingProfileSpec(
       id = ID_JUNE,
@@ -214,10 +233,14 @@ object SheerImagingProfiles {
       saturation = 1.06f,
       shadowLift = 0.0f,
       highlightRollOff = 0.0f,
-      sensorNoiseAmount = 0.008f,
+      sensorNoiseAmount = 0.009f,
+      chromaNoiseAmount = 0.003f,
+      shadowNoiseBoost = 0.45f,
+      sharpening = 0.18f,
       lut = LutGradeSpec(lut = lut, intensity = 1.0f),
     )
 
+  /** Mabel — Direct-flash snapshot CCD: crisp edge snap, cool slate shadows, subtle chroma speckle. */
   fun mabelProfile(lut: CubeLut): ImagingProfileSpec =
     ImagingProfileSpec(
       id = ID_MABEL,
@@ -227,10 +250,14 @@ object SheerImagingProfiles {
       saturation = 0.96f,
       shadowLift = -0.012f,
       highlightRollOff = 0.45f,
-      sensorNoiseAmount = 0.016f,
+      sensorNoiseAmount = 0.017f,
+      chromaNoiseAmount = 0.008f,
+      shadowNoiseBoost = 0.60f,
+      sharpening = 0.32f,
       lut = LutGradeSpec(lut = lut, intensity = 1.0f),
     )
 
+  /** Frankie — Pushed indoor/tungsten CCD: lifted warm shadows, strongest non-pixelated sensor/chroma noise. */
   fun frankieProfile(lut: CubeLut): ImagingProfileSpec =
     ImagingProfileSpec(
       id = ID_FRANKIE,
@@ -241,10 +268,13 @@ object SheerImagingProfiles {
       shadowLift = 0.032f,
       highlightRollOff = 0.58f,
       sensorNoiseAmount = 0.028f,
+      chromaNoiseAmount = 0.014f,
+      shadowNoiseBoost = 0.80f,
+      sharpening = 0.08f,
       lut = LutGradeSpec(lut = lut, intensity = 1.0f),
     )
 
-  /** Pico 04 — Early-2000s low-res flip-phone sensor with pixel block sampling and green-tinted shadows. */
+  /** Pico 04 — Early-2000s low-res flip-phone sensor with pixel block sampling, heavy shadow/chroma noise, no sharpening. */
   fun pico04Profile(lut: CubeLut): ImagingProfileSpec =
     ImagingProfileSpec(
       id = ID_PICO_04,
@@ -256,13 +286,16 @@ object SheerImagingProfiles {
       tint = 0.06f,
       shadowLift = 0.035f,
       highlightRollOff = 0.72f,
-      sensorNoiseAmount = 0.045f,
+      sensorNoiseAmount = 0.046f,
+      chromaNoiseAmount = 0.022f,
+      shadowNoiseBoost = 0.90f,
+      sharpening = 0.0f,
       vignette = 0.22f,
       pixelScale = 3.5f,
       lut = LutGradeSpec(lut = lut, intensity = 1.0f),
     )
 
-  /** Pocket C — Classic early-2000s flash-ready CCD compact with cool cyan clarity and punchy snap. */
+  /** Pocket C — Classic early-2000s flash-ready CCD compact with cool cyan clarity, crisp ISP snap, and subtle shadow noise. */
   fun pocketCProfile(lut: CubeLut): ImagingProfileSpec =
     ImagingProfileSpec(
       id = ID_POCKET_C,
@@ -275,11 +308,14 @@ object SheerImagingProfiles {
       shadowLift = -0.015f,
       highlightRollOff = 0.30f,
       sensorNoiseAmount = 0.018f,
+      chromaNoiseAmount = 0.007f,
+      shadowNoiseBoost = 0.55f,
+      sharpening = 0.36f,
       vignette = 0.14f,
       lut = LutGradeSpec(lut = lut, intensity = 1.0f),
     )
 
-  /** Street 28 — Crisp high-contrast street compact with anchored graphite blacks and optical vignette. */
+  /** Street 28 — Crisp high-contrast street compact with anchored graphite blacks, bite, and clean color noise. */
   fun street28Profile(lut: CubeLut): ImagingProfileSpec =
     ImagingProfileSpec(
       id = ID_STREET_28,
@@ -292,11 +328,14 @@ object SheerImagingProfiles {
       shadowLift = -0.028f,
       highlightRollOff = 0.65f,
       sensorNoiseAmount = 0.014f,
+      chromaNoiseAmount = 0.002f,
+      shadowNoiseBoost = 0.35f,
+      sharpening = 0.30f,
       vignette = 0.26f,
       lut = LutGradeSpec(lut = lut, intensity = 1.0f),
     )
 
-  /** Quick 400 — Disposable 35mm film with lifted emerald-cyan shadows and warm daylight highlights. */
+  /** Quick 400 — Disposable 35mm film with lifted emerald-cyan shadows, warm highlights, and pure luminance grain. */
   fun quick400Profile(lut: CubeLut): ImagingProfileSpec =
     ImagingProfileSpec(
       id = ID_QUICK_400,
@@ -309,12 +348,15 @@ object SheerImagingProfiles {
       shadowLift = 0.048f,
       highlightRollOff = 0.68f,
       sensorNoiseAmount = 0.036f,
+      chromaNoiseAmount = 0.0f,
+      shadowNoiseBoost = 0.0f,
+      sharpening = 0.0f,
       vignette = 0.24f,
       bloom = 0.10f,
       lut = LutGradeSpec(lut = lut, intensity = 1.0f),
     )
 
-  /** Amber 30 — Warm film simulation with apricot highlights, olive greens, and gentle bloom. */
+  /** Amber 30 — Warm film simulation with apricot highlights, olive greens, soft bloom, and fine luminance grain. */
   fun amber30Profile(lut: CubeLut): ImagingProfileSpec =
     ImagingProfileSpec(
       id = ID_AMBER_30,
@@ -326,13 +368,16 @@ object SheerImagingProfiles {
       tint = -0.02f,
       shadowLift = 0.026f,
       highlightRollOff = 0.80f,
-      sensorNoiseAmount = 0.015f,
+      sensorNoiseAmount = 0.016f,
+      chromaNoiseAmount = 0.0f,
+      shadowNoiseBoost = 0.0f,
+      sharpening = 0.0f,
       vignette = 0.10f,
       bloom = 0.18f,
       lut = LutGradeSpec(lut = lut, intensity = 1.0f),
     )
 
-  /** Moody X — Desaturated editorial film with slate-teal shadows and bronze midtones. */
+  /** Moody X — Desaturated editorial film with slate-teal shadows, bronze midtones, and pure luminance grain. */
   fun moodyXProfile(lut: CubeLut): ImagingProfileSpec =
     ImagingProfileSpec(
       id = ID_MOODY_X,
@@ -345,11 +390,14 @@ object SheerImagingProfiles {
       shadowLift = 0.018f,
       highlightRollOff = 0.92f,
       sensorNoiseAmount = 0.026f,
+      chromaNoiseAmount = 0.0f,
+      shadowNoiseBoost = 0.0f,
+      sharpening = 0.06f,
       vignette = 0.20f,
       lut = LutGradeSpec(lut = lut, intensity = 1.0f),
     )
 
-  /** Square 600 — Instant square print emulsion with matte cream shadows, dreamy bloom, and soft fade. */
+  /** Square 600 — Instant square print emulsion with matte cream shadows, dreamy bloom, soft fade, no sharpening. */
   fun square600Profile(lut: CubeLut): ImagingProfileSpec =
     ImagingProfileSpec(
       id = ID_SQUARE_600,
@@ -362,12 +410,15 @@ object SheerImagingProfiles {
       shadowLift = 0.085f,
       highlightRollOff = 1.10f,
       sensorNoiseAmount = 0.020f,
+      chromaNoiseAmount = 0.0f,
+      shadowNoiseBoost = 0.0f,
+      sharpening = 0.0f,
       vignette = 0.28f,
       bloom = 0.28f,
       lut = LutGradeSpec(lut = lut, intensity = 1.0f),
     )
 
-  /** Toy 120 — Medium-format lo-fi toy lens with heavy corner falloff, cross-process tint, and glow. */
+  /** Toy 120 — Medium-format lo-fi toy lens with heavy corner falloff, cross-process tint, glow, and coarse grain. */
   fun toy120Profile(lut: CubeLut): ImagingProfileSpec =
     ImagingProfileSpec(
       id = ID_TOY_120,
@@ -380,6 +431,9 @@ object SheerImagingProfiles {
       shadowLift = 0.042f,
       highlightRollOff = 0.85f,
       sensorNoiseAmount = 0.038f,
+      chromaNoiseAmount = 0.0f,
+      shadowNoiseBoost = 0.0f,
+      sharpening = 0.0f,
       vignette = 0.58f,
       bloom = 0.26f,
       lut = LutGradeSpec(lut = lut, intensity = 1.0f),

@@ -1,7 +1,9 @@
 /*
  * OpenGL ES 2.0 3D LUT preview shader adapted under Apache License 2.0:
- * - Android GPUImage (`GPUImageLookupFilter`, Copyright (C) 2018 CyberAgent, Inc., Apache-2.0):
- *   2D tiled 3D-LUT atlas sampling, half-texel inset clamp, and dual-slice Z interpolation (`mix`).
+ * - Android GPUImage (`GPUImageLookupFilter`, `GPUImageSharpenFilter`,
+ *   Copyright (C) 2018 CyberAgent, Inc., Apache-2.0):
+ *   2D tiled 3D-LUT atlas sampling, half-texel inset clamp, dual-slice Z interpolation (`mix`),
+ *   and 5-tap cross unsharp mask concept (extended with halo clamping).
  * - AndroidX Media3 (`SingleColorLut`, Copyright 2022 The Android Open Source Project, Apache-2.0):
  *   RGB cube domain normalization and LUT dimension generalization.
  */
@@ -90,6 +92,9 @@ class SheerGlPreviewProcessor(
   private var uShadowLiftLoc = -1
   private var uHighlightRollOffLoc = -1
   private var uNoiseAmountLoc = -1
+  private var uChromaNoiseAmountLoc = -1
+  private var uShadowNoiseBoostLoc = -1
+  private var uSharpeningLoc = -1
   private var uTemperatureLoc = -1
   private var uTintLoc = -1
   private var uVignetteLoc = -1
@@ -392,6 +397,9 @@ class SheerGlPreviewProcessor(
         GLES20.glUniform1f(uShadowLiftLoc, profile.shadowLift)
         GLES20.glUniform1f(uHighlightRollOffLoc, profile.highlightRollOff)
         GLES20.glUniform1f(uNoiseAmountLoc, profile.sensorNoiseAmount)
+        GLES20.glUniform1f(uChromaNoiseAmountLoc, profile.chromaNoiseAmount)
+        GLES20.glUniform1f(uShadowNoiseBoostLoc, profile.shadowNoiseBoost)
+        GLES20.glUniform1f(uSharpeningLoc, profile.sharpening)
         GLES20.glUniform1f(uTemperatureLoc, profile.temperature)
         GLES20.glUniform1f(uTintLoc, profile.tint)
         GLES20.glUniform1f(uVignetteLoc, profile.vignette)
@@ -413,6 +421,9 @@ class SheerGlPreviewProcessor(
         GLES20.glUniform1f(uShadowLiftLoc, 0.0f)
         GLES20.glUniform1f(uHighlightRollOffLoc, 0.0f)
         GLES20.glUniform1f(uNoiseAmountLoc, 0.0f)
+        GLES20.glUniform1f(uChromaNoiseAmountLoc, 0.0f)
+        GLES20.glUniform1f(uShadowNoiseBoostLoc, 0.0f)
+        GLES20.glUniform1f(uSharpeningLoc, 0.0f)
         GLES20.glUniform1f(uTemperatureLoc, 0.0f)
         GLES20.glUniform1f(uTintLoc, 0.0f)
         GLES20.glUniform1f(uVignetteLoc, 0.0f)
@@ -546,6 +557,9 @@ class SheerGlPreviewProcessor(
     uShadowLiftLoc = GLES20.glGetUniformLocation(glProgram, "uShadowLift")
     uHighlightRollOffLoc = GLES20.glGetUniformLocation(glProgram, "uHighlightRollOff")
     uNoiseAmountLoc = GLES20.glGetUniformLocation(glProgram, "uNoiseAmount")
+    uChromaNoiseAmountLoc = GLES20.glGetUniformLocation(glProgram, "uChromaNoiseAmount")
+    uShadowNoiseBoostLoc = GLES20.glGetUniformLocation(glProgram, "uShadowNoiseBoost")
+    uSharpeningLoc = GLES20.glGetUniformLocation(glProgram, "uSharpening")
     uTemperatureLoc = GLES20.glGetUniformLocation(glProgram, "uTemperature")
     uTintLoc = GLES20.glGetUniformLocation(glProgram, "uTint")
     uVignetteLoc = GLES20.glGetUniformLocation(glProgram, "uVignette")
@@ -802,6 +816,9 @@ class SheerGlPreviewProcessor(
       uniform float uShadowLift;
       uniform float uHighlightRollOff;
       uniform float uNoiseAmount;
+      uniform float uChromaNoiseAmount;
+      uniform float uShadowNoiseBoost;
+      uniform float uSharpening;
       uniform float uTemperature;
       uniform float uTint;
       uniform float uVignette;
@@ -814,6 +831,14 @@ class SheerGlPreviewProcessor(
       float hashSigned(vec2 p) {
         float h = fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
         return h * 2.0 - 1.0;
+      }
+
+      float computeNoiseEnvelope(float luma, float shadowBoost) {
+        float midtoneEnv = 0.30 + 0.70 * (1.0 - abs(2.0 * luma - 1.0));
+        if (shadowBoost <= 0.0001) return midtoneEnv;
+        float inv = 1.0 - luma;
+        float shadowEnv = 0.18 + 0.82 * inv * inv;
+        return mix(midtoneEnv, shadowEnv, clamp(shadowBoost, 0.0, 1.0));
       }
 
       float applyToneCurve(float luminance, float contrast, float shadowLift, float highlightRollOff) {
@@ -883,6 +908,19 @@ class SheerGlPreviewProcessor(
         }
         vec3 color = clamp(src.rgb, 0.0, 1.0);
 
+        if (uSharpening > 0.0001) {
+          vec2 stepUv = (uPixelScale > 1.01)
+            ? (1.0 / max(vec2(1.0), uPixelCells))
+            : (1.0 / max(vec2(1.0), uResolution));
+          vec3 cL = clamp(texture2D(uTexture, clamp(sampleUv - vec2(stepUv.x, 0.0), 0.0, 1.0)).rgb, 0.0, 1.0);
+          vec3 cR = clamp(texture2D(uTexture, clamp(sampleUv + vec2(stepUv.x, 0.0), 0.0, 1.0)).rgb, 0.0, 1.0);
+          vec3 cU = clamp(texture2D(uTexture, clamp(sampleUv - vec2(0.0, stepUv.y), 0.0, 1.0)).rgb, 0.0, 1.0);
+          vec3 cD = clamp(texture2D(uTexture, clamp(sampleUv + vec2(0.0, stepUv.y), 0.0, 1.0)).rgb, 0.0, 1.0);
+          vec3 avgN = 0.25 * (cL + cR + cU + cD);
+          vec3 delta = clamp((color - avgN) * (uSharpening * 0.90), -0.18, 0.18);
+          color = clamp(color + delta, 0.0, 1.0);
+        }
+
         if (uLutEnabled > 0.5 && uLutIntensity > 0.0) {
           vec3 lutColor = sampleLut3D(color);
           color = clamp(mix(color, lutColor, uLutIntensity), 0.0, 1.0);
@@ -903,10 +941,10 @@ class SheerGlPreviewProcessor(
             tone = clamp(tone * computeVignette(vTexCoord, uVignette), 0.0, 1.0);
           }
           if (uNoiseAmount > 0.0) {
-            float midtoneEnv = 0.30 + 0.70 * (1.0 - abs(2.0 * tone - 1.0));
+            float noiseEnv = computeNoiseEnvelope(tone, uShadowNoiseBoost);
             float guard = min(tone * 8.0, 1.0) * min((1.0 - tone) * 8.0, 1.0);
             vec2 pixelCoord = floor(vTexCoord * uResolution);
-            tone = clamp(tone + hashSigned(pixelCoord) * uNoiseAmount * midtoneEnv * guard, 0.0, 1.0);
+            tone = clamp(tone + hashSigned(pixelCoord) * uNoiseAmount * noiseEnv * guard, 0.0, 1.0);
           }
           gl_FragColor = vec4(tone, tone, tone, src.a);
           return;
@@ -938,13 +976,25 @@ class SheerGlPreviewProcessor(
           color = clamp(color * computeVignette(vTexCoord, uVignette), 0.0, 1.0);
         }
 
-        if (uNoiseAmount > 0.0) {
+        if (uNoiseAmount > 0.0 || uChromaNoiseAmount > 0.0) {
           float luma = clamp(dot(color, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
-          float midtoneEnv = 0.30 + 0.70 * (1.0 - abs(2.0 * luma - 1.0));
           float guard = min(luma * 8.0, 1.0) * min((1.0 - luma) * 8.0, 1.0);
           vec2 pixelCoord = floor(vTexCoord * uResolution);
-          float noise = hashSigned(pixelCoord) * uNoiseAmount * midtoneEnv * guard;
-          color = clamp(color + vec3(noise), 0.0, 1.0);
+          float lumaNoise = 0.0;
+          if (uNoiseAmount > 0.0) {
+            float noiseEnv = computeNoiseEnvelope(luma, uShadowNoiseBoost);
+            lumaNoise = hashSigned(pixelCoord) * uNoiseAmount * noiseEnv * guard;
+          }
+          if (uChromaNoiseAmount > 0.0) {
+            float inv = 1.0 - luma;
+            float chromaAmp = uChromaNoiseAmount * (0.28 + 0.72 * inv * inv) * guard;
+            float dR = hashSigned(pixelCoord + vec2(37.0, 17.0)) * chromaAmp;
+            float dB = hashSigned(pixelCoord + vec2(13.0, 61.0)) * chromaAmp;
+            float dG = -0.35 * (dR + dB);
+            color = clamp(color + vec3(lumaNoise + dR, lumaNoise + dG, lumaNoise + dB), 0.0, 1.0);
+          } else {
+            color = clamp(color + vec3(lumaNoise), 0.0, 1.0);
+          }
         }
 
         gl_FragColor = vec4(color, src.a);
