@@ -752,6 +752,65 @@ object ZoomLimits {
 }
 
 /**
+ * Single source of truth for hardware-reported exposure compensation bounds across
+ * [com.example.camera.SheerCameraController], [com.example.viewmodel.SheerViewModel], and UI.
+ * Guards against NaN, infinite, zero, or inverted ranges/steps.
+ */
+object ExposureLimits {
+  private const val MAX_SLIDER_STEPS = 48
+
+  data class Bounds(
+    val minIndex: Int,
+    val maxIndex: Int,
+    val stepEv: Float,
+  ) {
+    val isSupported: Boolean
+      get() =
+        stepEv.isFinite() &&
+          stepEv > 0f &&
+          maxIndex > minIndex &&
+          (minIndex.toFloat() * stepEv).isFinite() &&
+          (maxIndex.toFloat() * stepEv).isFinite()
+
+    val minEv: Float
+      get() = if (isSupported) minIndex * stepEv else 0f
+
+    val maxEv: Float
+      get() = if (isSupported) maxIndex * stepEv else 0f
+
+    /**
+     * Discrete intermediate stops strictly between [minEv] and [maxEv] for Compose Slider.
+     * Falls back to 0 (continuous slider snapped via [clampEv]) for unsupported or overly dense ranges.
+     */
+    val sliderSteps: Int
+      get() {
+        if (!isSupported) return 0
+        val intervals = maxIndex - minIndex
+        return if (intervals in 2..MAX_SLIDER_STEPS) intervals - 1 else 0
+      }
+  }
+
+  fun resolve(range: android.util.Range<Int>?, stepEv: Float): Bounds {
+    if (range == null || !stepEv.isFinite() || stepEv <= 0f) {
+      return Bounds(minIndex = 0, maxIndex = 0, stepEv = 0f)
+    }
+    val lower = range.lower
+    val upper = range.upper
+    if (upper <= lower) {
+      return Bounds(minIndex = 0, maxIndex = 0, stepEv = 0f)
+    }
+    val candidate = Bounds(minIndex = lower, maxIndex = upper, stepEv = stepEv)
+    return if (candidate.isSupported) candidate else Bounds(minIndex = 0, maxIndex = 0, stepEv = 0f)
+  }
+
+  fun clampEv(targetEv: Float, bounds: Bounds): Float {
+    if (!bounds.isSupported || !targetEv.isFinite()) return 0f
+    val index = (targetEv / bounds.stepEv).roundToInt().coerceIn(bounds.minIndex, bounds.maxIndex)
+    return if (index == 0) 0f else index * bounds.stepEv
+  }
+}
+
+/**
  * Throttles rapid pinch/slider zoom updates so CameraX isn't flooded on every frame while
  * still guaranteeing final settled values can be flushed immediately.
  */

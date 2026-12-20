@@ -42,6 +42,7 @@ import com.example.model.AspectRatioOption
 import com.example.model.CameraLensFacing
 import com.example.model.CaptureResolutionPreset
 import com.example.model.CompositionGridMode
+import com.example.model.ExposureLimits
 import com.example.model.PhysicalLensClassifier
 import com.example.model.PhysicalLensInfo
 import com.example.model.SecondaryPanel
@@ -156,6 +157,14 @@ fun SheerSecondaryControlsBar(
   val minZ = zoomBounds.minZoom
   val maxZ = zoomBounds.maxZoom
   val isZoomAdjustable = isBound && zoomBounds.isAdjustable
+  val exposureBounds =
+    remember(bound?.exposureRange, bound?.exposureStepEv) {
+      ExposureLimits.resolve(
+        range = bound?.exposureRange,
+        stepEv = bound?.exposureStepEv ?: 0f,
+      )
+    }
+  val isExposureSupported = isBound && exposureBounds.isSupported
   val zoomStops =
     remember(minZ, maxZ, bound?.availableRearLenses) {
       if (!zoomBounds.isAdjustable) {
@@ -261,23 +270,32 @@ fun SheerSecondaryControlsBar(
             }
           }
           SecondaryPanel.EXPOSURE -> {
+            val displayEv =
+              if (isExposureSupported) ExposureLimits.clampEv(uiState.exposureEv, exposureBounds)
+              else 0f
             Row(
               modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
               verticalAlignment = Alignment.CenterVertically,
             ) {
-              val sign = if (uiState.exposureEv > 0f) "+" else ""
+              val sign = if (displayEv > 0f) "+" else ""
               Text(
-                text = "$sign${String.format("%.1f", uiState.exposureEv)}",
+                text = "$sign${String.format(java.util.Locale.US, "%.1f", displayEv)}",
                 style = SheerTheme.typography.metadata,
-                color = SheerColors.Champagne,
+                color = if (isExposureSupported) SheerColors.Champagne else SheerColors.MutedGrey,
                 modifier = Modifier.width(42.dp),
               )
               Slider(
-                value = uiState.exposureEv,
-                onValueChange = onExposureChange,
-                valueRange = -2.0f..2.0f,
-                steps = 7,
-                enabled = isBound,
+                value = displayEv,
+                onValueChange = { raw ->
+                  if (isExposureSupported) {
+                    onExposureChange(ExposureLimits.clampEv(raw, exposureBounds))
+                  }
+                },
+                valueRange =
+                  if (exposureBounds.isSupported) exposureBounds.minEv..exposureBounds.maxEv
+                  else -1.0f..1.0f,
+                steps = exposureBounds.sliderSteps,
+                enabled = isExposureSupported,
                 colors =
                   SliderDefaults.colors(
                     thumbColor = SheerColors.WarmIvory,
@@ -426,9 +444,9 @@ fun SheerSecondaryControlsBar(
         testTag = "secondary_zoom_chip",
       )
       SecondaryToggleChip(
-        label = "${stringResource(R.string.control_ev)} ${String.format("%.1f", uiState.exposureEv)}",
+        label = "${stringResource(R.string.control_ev)} ${String.format(java.util.Locale.US, "%.1f", uiState.exposureEv)}",
         selected = uiState.activeSecondaryPanel == SecondaryPanel.EXPOSURE,
-        enabled = isBound,
+        enabled = isExposureSupported,
         onClick = { onToggleSecondaryPanel(SecondaryPanel.EXPOSURE) },
         testTag = "secondary_ev_chip",
       )

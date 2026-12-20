@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.camera.CameraBindState
 import com.example.camera.SheerCameraController
@@ -68,6 +69,7 @@ import com.example.feedback.AndroidViewHapticBackend
 import com.example.feedback.SheerHapticCue
 import com.example.feedback.SheerHapticFeedback
 import com.example.model.AspectRatioOption
+import com.example.model.CameraLensFacing
 import com.example.model.CameraPreset
 import com.example.model.CompositionGridMode
 import com.example.model.EffectiveFlashState
@@ -158,7 +160,17 @@ fun CameraScreen(
   }
 
   val bound = bindState as? CameraBindState.Bound
-  val effectiveFlash = uiState.effectiveFlashState(bound?.hasFlash ?: false)
+  val availableLensFacings by cameraController.availableLensFacings.collectAsStateWithLifecycle()
+  val oppositeFacing =
+    if (uiState.lensFacing == CameraLensFacing.REAR) CameraLensFacing.FRONT
+    else CameraLensFacing.REAR
+  val isOppositeLensAvailable =
+    when (bindState) {
+      is CameraBindState.Bound -> oppositeFacing in bindState.availableLensFacings
+      is CameraBindState.Unavailable -> oppositeFacing in availableLensFacings
+      CameraBindState.Idle, CameraBindState.Binding -> false
+    }
+  val effectiveFlash = uiState.effectiveFlashState(bound?.effectiveHasFlash ?: false)
   val latestZoomRatio by rememberUpdatedState(uiState.zoomRatio)
   val latestOnPinchZoom by rememberUpdatedState(onPinchZoom)
   val latestOnZoomSettled by rememberUpdatedState(onZoomChange)
@@ -393,6 +405,7 @@ fun CameraScreen(
           CameraBottomDock(
             uiState = uiState,
             isCameraBound = bindState is CameraBindState.Bound,
+            isOppositeLensAvailable = isOppositeLensAvailable,
             onSelectPreset = onSelectPreset,
             onOpenCollection = onOpenCollection,
             onOpenGallery = onOpenGallery,
@@ -476,7 +489,7 @@ private fun CameraPreviewHost(
     lifecycleOwner,
     uiState.lensFacing,
     uiState.selectedRearCameraId,
-    uiState.aspectRatio,
+    uiState.aspectRatio.cameraXAspectRatio,
     preferredCaptureResolutionKey,
     isLandscape,
   ) {
@@ -616,6 +629,7 @@ private fun CameraBindingOverlay() {
 private fun CameraBottomDock(
   uiState: SheerUiState,
   isCameraBound: Boolean,
+  isOppositeLensAvailable: Boolean,
   onSelectPreset: (CameraPreset) -> Unit,
   onOpenCollection: () -> Unit,
   onOpenGallery: () -> Unit,
@@ -684,7 +698,7 @@ private fun CameraBottomDock(
         contentDescription = stringResource(R.string.cd_switch_camera),
         icon = Icons.Outlined.Cameraswitch,
         circular = true,
-        enabled = uiState.hasCameraPermission && !uiState.isCapturing,
+        enabled = uiState.hasCameraPermission && !uiState.isCapturing && isOppositeLensAvailable,
         testTag = "switch_camera_button",
       )
     }

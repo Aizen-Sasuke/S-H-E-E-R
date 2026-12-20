@@ -19,6 +19,7 @@ import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
@@ -46,6 +47,7 @@ import com.example.model.ActivePhysicalCameraState
 import com.example.model.AntiFlickerMode
 import com.example.model.AspectRatioOption
 import com.example.model.CameraLensFacing
+import com.example.model.ExposureLimits
 import com.example.model.FlashMode
 import com.example.model.LensSwitchStrategy
 import com.example.model.PhysicalLensInfo
@@ -87,7 +89,24 @@ sealed interface CameraBindState {
     val hasLogicalSubCameraSwitch: Boolean = false,
     val activePhysicalCamera: ActivePhysicalCameraState = ActivePhysicalCameraState(),
     val lensFallbackNotice: String? = null,
-  ) : CameraBindState
+    val availableLensFacings: Set<CameraLensFacing> =
+      setOf(CameraLensFacing.REAR, CameraLensFacing.FRONT),
+  ) : CameraBindState {
+    /**
+     * Effective hardware flash capability for the currently bound lens.
+     * Standalone rear lenses must report [PhysicalLensInfo.hasFlash] == true in addition to
+     * CameraInfo.hasFlashUnit() so a flashless lens never exposes an active flash toggle.
+     */
+    val effectiveHasFlash: Boolean
+      get() {
+        val lens = activeLens
+        return if (lens != null && !lens.isLogicalSubCamera) {
+          hasFlash && lens.hasFlash
+        } else {
+          hasFlash
+        }
+      }
+  }
 
   data class Unavailable(val reason: String) : CameraBindState
 }
@@ -99,7 +118,21 @@ data class CameraBindConfig(
   val isLandscape: Boolean,
   val selectedRearCameraId: String? = null,
   val preferredCaptureResolutionKey: String = SheerResolutionResolver.PREF_AUTO,
-)
+) {
+  /** Underlying CameraX stream aspect ratio (4:3 for both 4:3 and 1:1, 16:9 for 16:9). */
+  val streamAspectRatio: Int
+    get() = aspectRatio.cameraXAspectRatio
+
+  /** Returns true only when binding parameters require restarting CameraX use cases. */
+  internal fun requiresRebindComparedTo(other: CameraBindConfig?): Boolean =
+    other == null ||
+      lensFacing != other.lensFacing ||
+      streamAspectRatio != other.streamAspectRatio ||
+      displayRotation != other.displayRotation ||
+      isLandscape != other.isLandscape ||
+      selectedRearCameraId != other.selectedRearCameraId ||
+      preferredCaptureResolutionKey != other.preferredCaptureResolutionKey
+}
 
 internal data class ZoomStateSnapshot(
   val zoomRatio: Float,
@@ -224,6 +257,9 @@ class SheerCameraController internal constructor(
   private val _liveZoomRatio = MutableStateFlow(1.0f)
   val liveZoomRatio: StateFlow<Float> = _liveZoomRatio.asStateFlow()
 
+  private val _availableLensFacings = MutableStateFlow<Set<CameraLensFacing>>(emptySet())
+  val availableLensFacings: StateFlow<Set<CameraLensFacing>> = _availableLensFacings.asStateFlow()
+
   private val _zoomFailureRollback =
     MutableSharedFlow<Float>(
       extraBufferCapacity = 4,
@@ -290,9 +326,18 @@ class SheerCameraController internal constructor(
     val currentState = _bindState.value
     val sameLifecycle = observedLifecycle === lifecycleOwner.lifecycle
     if (sameLifecycle &&
-      ((currentState is CameraBindState.Bound && activeConfig == config && activeSession != null) ||
-        (currentState is CameraBindState.Binding && pendingConfig == config))
+      currentState is CameraBindState.Bound &&
+      activeSession != null &&
+      !config.requiresRebindComparedTo(activeConfig)
     ) {
+      activeConfig = config
+      return
+    }
+    if (sameLifecycle &&
+      currentState is CameraBindState.Binding &&
+      !config.requiresRebindComparedTo(pendingConfig)
+    ) {
+      pendingConfig = config
       return
     }
 
@@ -321,7 +366,9 @@ class SheerCameraController internal constructor(
 
         try {
           activeProvider = provider
-          if (!provider.hasCamera(config.lensFacing)) {
+          val availableFacings = queryAvailableLensFacings(provider)
+          _availableLensFacings.value = availableFacings
+          if (config.lensFacing !in availableFacings) {
             pendingConfig = null
             _bindState.value =
               CameraBindState.Unavailable("No matching camera hardware available on this device.")
@@ -429,7 +476,10 @@ class SheerCameraController internal constructor(
     latestZoomRatio = clampedZoom
     lastConfirmedZoomRatio = initialConfirmedZoom
     _liveZoomRatio.value = initialConfirmedZoom
-    session.applyExposureEv(latestExposureEv)
+    val exposureBounds = ExposureLimits.resolve(session.exposureRange, session.exposureStepEv)
+    val clampedExposureEv = ExposureLimits.clampEv(latestExposureEv, exposureBounds)
+    latestExposureEv = clampedExposureEv
+    session.applyExposureEv(clampedExposureEv)
 
     val lenses = session.availableRearLenses
     _bindState.value =
@@ -448,6 +498,7 @@ class SheerCameraController internal constructor(
         hasLogicalSubCameraSwitch = lenses.any { it.isLogicalSubCamera },
         activePhysicalCamera = session.activePhysicalCameraState,
         lensFallbackNotice = session.lensFallbackNotice,
+        availableLensFacings = _availableLensFacings.value,
       )
 
     session.observeZoomStateDetails { snapshot ->
@@ -689,6 +740,11 @@ class SheerCameraController internal constructor(
     observedLifecycle = lifecycle
     lifecycle.addObserver(lifecycleObserver)
   }
+
+  private fun queryAvailableLensFacings(provider: CameraProviderHandle): Set<CameraLensFacing> =
+    CameraLensFacing.entries.filterTo(mutableSetOf()) { facing ->
+      runCatching { provider.hasCamera(facing) }.getOrDefault(false)
+    }
 }
 
 private fun defaultMainExecutor(): Executor = Executor { runnable ->
@@ -975,13 +1031,16 @@ private class CameraXProviderHandle(
         )
         .build()
 
+    // Match ViewPort to the underlying CameraX stream ratio so 4:3 <-> 1:1 profile switches
+    // never leave a cropped 1:1 stream behind; 1:1 framing is handled in UI & capture crop.
+    val streamAspectOption =
+      if (config.streamAspectRatio == AspectRatio.RATIO_16_9) AspectRatioOption.RATIO_16_9
+      else AspectRatioOption.RATIO_4_3
     val viewPortRational =
-      if (config.aspectRatio == AspectRatioOption.RATIO_1_1) {
-        Rational(1, 1)
-      } else if (config.isLandscape) {
-        Rational(config.aspectRatio.portraitHeightUnits, config.aspectRatio.portraitWidthUnits)
+      if (config.isLandscape) {
+        Rational(streamAspectOption.portraitHeightUnits, streamAspectOption.portraitWidthUnits)
       } else {
-        Rational(config.aspectRatio.portraitWidthUnits, config.aspectRatio.portraitHeightUnits)
+        Rational(streamAspectOption.portraitWidthUnits, streamAspectOption.portraitHeightUnits)
       }
 
     val viewPort =
@@ -1347,7 +1406,10 @@ private class CameraXSessionHandle(
     }
 
   override val exposureStepEv: Float
-    get() = camera.cameraInfo.exposureState.exposureCompensationStep.toFloat()
+    get() =
+      runCatching { camera.cameraInfo.exposureState.exposureCompensationStep.toFloat() }
+        .getOrDefault(0f)
+        .let { if (it.isFinite() && it > 0f) it else 0f }
 
   override val previewEffectActive: Boolean
     get() = previewProcessor?.isActiveAndHealthy() == true
@@ -1440,10 +1502,13 @@ private class CameraXSessionHandle(
   override fun applyExposureEv(targetEv: Float) {
     val exposureState = camera.cameraInfo.exposureState
     if (!exposureState.isExposureCompensationSupported) return
-    val step = exposureState.exposureCompensationStep.toFloat()
-    if (step <= 0f) return
-    val range = exposureState.exposureCompensationRange
-    val index = (targetEv / step).roundToInt().coerceIn(range.lower, range.upper)
+    val bounds =
+      ExposureLimits.resolve(
+        range = exposureState.exposureCompensationRange,
+        stepEv = exposureState.exposureCompensationStep.toFloat(),
+      )
+    if (!bounds.isSupported || !targetEv.isFinite()) return
+    val index = (targetEv / bounds.stepEv).roundToInt().coerceIn(bounds.minIndex, bounds.maxIndex)
     camera.cameraControl.setExposureCompensationIndex(index)
   }
 

@@ -19,6 +19,7 @@ import com.example.model.CameraLensFacing
 import com.example.model.CameraPreset
 import com.example.model.CompositionGridMode
 import com.example.model.EffectiveFlashState
+import com.example.model.ExposureLimits
 import com.example.model.FlashMode
 import com.example.model.FlashPolicy
 import com.example.model.GoldenSpiralOrientation
@@ -210,8 +211,9 @@ class SheerViewModel internal constructor(
             }
             lastGoodRearCameraId =
               if (lensFallbackNotice != null) null else _uiState.value.selectedRearCameraId
-            val effectiveFlash = _uiState.value.effectiveFlashState(bind.hasFlash)
+            val effectiveFlash = _uiState.value.effectiveFlashState(bind.effectiveHasFlash)
             cameraController.setFlashMode(effectiveFlash.effectiveMode)
+            val exposureBounds = ExposureLimits.resolve(bind.exposureRange, bind.exposureStepEv)
             val fallbackNotice = bind.resolvedCaptureResolution?.fallbackNotice
             val shouldNotifyFallback =
               fallbackNotice != null && fallbackNotice != lastReportedResolutionFallback
@@ -224,6 +226,7 @@ class SheerViewModel internal constructor(
               if (bind.hasLogicalSubCameraSwitch) bind.activePhysicalCamera.matchedLensId else null
             _uiState.update { state ->
               val clampedZoom = state.zoomRatio.coerceIn(bind.minZoom, bind.maxZoom)
+              val clampedEv = ExposureLimits.clampEv(state.exposureEv, exposureBounds)
               val nextNotice =
                 when {
                   shouldNotifyLensFallback -> lensFallbackNotice
@@ -235,6 +238,13 @@ class SheerViewModel internal constructor(
                 flashMode = effectiveFlash.effectiveMode,
                 isFlashExpanded = if (!effectiveFlash.isControlEnabled) false else state.isFlashExpanded,
                 zoomRatio = clampedZoom,
+                exposureEv = clampedEv,
+                activeSecondaryPanel =
+                  if (state.activeSecondaryPanel == SecondaryPanel.EXPOSURE && !exposureBounds.isSupported) {
+                    SecondaryPanel.NONE
+                  } else {
+                    state.activeSecondaryPanel
+                  },
                 statusMessage = nextNotice,
                 isStatusError =
                   if (shouldNotifyLensFallback || shouldNotifyFallback) false
@@ -292,7 +302,7 @@ class SheerViewModel internal constructor(
   }
 
   fun toggleFlashExpanded() {
-    val hardwareHasFlash = (cameraBindState.value as? CameraBindState.Bound)?.hasFlash ?: false
+    val hardwareHasFlash = (cameraBindState.value as? CameraBindState.Bound)?.effectiveHasFlash ?: false
     val effective = _uiState.value.effectiveFlashState(hardwareHasFlash)
     if (!effective.isControlEnabled) {
       _uiState.update { it.copy(isFlashExpanded = false) }
@@ -302,7 +312,7 @@ class SheerViewModel internal constructor(
   }
 
   fun selectFlashMode(mode: FlashMode) {
-    val hardwareHasFlash = (cameraBindState.value as? CameraBindState.Bound)?.hasFlash ?: false
+    val hardwareHasFlash = (cameraBindState.value as? CameraBindState.Bound)?.effectiveHasFlash ?: false
     val state = _uiState.value
     val camera = SheerCameraCatalog.findByPresetId(state.selectedPresetId)
     val allowed =
@@ -333,12 +343,19 @@ class SheerViewModel internal constructor(
   fun toggleLensFacing() {
     val state = _uiState.value
     if (state.isCapturing) return
+    val next =
+      if (state.lensFacing == CameraLensFacing.REAR) CameraLensFacing.FRONT
+      else CameraLensFacing.REAR
+    val knownFacings =
+      (cameraBindState.value as? CameraBindState.Bound)?.availableLensFacings
+        ?: cameraController.availableLensFacings.value
+    if (knownFacings.isNotEmpty() && next !in knownFacings) {
+      return
+    }
     cancelPendingTimer()
     zoomThrottler.reset(1.0f)
+    cameraController.applyExposureEv(0.0f)
     _uiState.update {
-      val next =
-        if (it.lensFacing == CameraLensFacing.REAR) CameraLensFacing.FRONT
-        else CameraLensFacing.REAR
       it.copy(
         lensFacing = next,
         selectedRearCameraId = null,
@@ -395,7 +412,7 @@ class SheerViewModel internal constructor(
     val effectiveFlash =
       FlashPolicy.resolve(
         capability = camera.capabilities.flashCapability,
-        hardwareHasFlash = bound?.hasFlash ?: false,
+        hardwareHasFlash = bound?.effectiveHasFlash ?: false,
         preferredMode = state.preferredFlashMode,
       )
     val preservedZoom =
@@ -504,7 +521,13 @@ class SheerViewModel internal constructor(
   }
 
   fun setExposureEv(ev: Float) {
-    val clamped = ev.coerceIn(-2.0f, 2.0f)
+    val bound = cameraBindState.value as? CameraBindState.Bound
+    val bounds = ExposureLimits.resolve(bound?.exposureRange, bound?.exposureStepEv ?: 0f)
+    if (!bounds.isSupported) {
+      _uiState.update { it.copy(exposureEv = 0.0f) }
+      return
+    }
+    val clamped = ExposureLimits.clampEv(ev, bounds)
     cameraController.applyExposureEv(clamped)
     _uiState.update { it.copy(exposureEv = clamped) }
   }
