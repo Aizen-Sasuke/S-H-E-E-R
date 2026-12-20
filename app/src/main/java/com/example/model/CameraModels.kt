@@ -50,6 +50,7 @@ enum class SecondaryPanel {
   RATIO,
   GRID,
   RES,
+  MANUAL,
 }
 
 data class CameraPreset(

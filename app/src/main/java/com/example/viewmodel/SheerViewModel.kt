@@ -22,8 +22,14 @@ import com.example.model.EffectiveFlashState
 import com.example.model.ExposureLimits
 import com.example.model.FlashMode
 import com.example.model.FlashPolicy
+import com.example.model.FocusIndicatorState
+import com.example.model.FocusMeteringOutcome
+import com.example.model.FocusMeteringRequest
+import com.example.model.FocusReticlePhase
 import com.example.model.GoldenSpiralOrientation
 import com.example.model.LensSwitchStrategy
+import com.example.model.ManualCameraSettings
+import com.example.model.ManualExposureMath
 import com.example.model.PhotoComparisonVersion
 import com.example.model.PhotoViewerUiState
 import com.example.model.PhysicalLensInfo
@@ -34,6 +40,7 @@ import com.example.model.SheerPresets
 import com.example.model.SheerResolutionResolver
 import com.example.model.SheerSettings
 import com.example.model.TimerOption
+import com.example.model.WhiteBalancePreset
 import com.example.model.ZoomLimits
 import com.example.model.ZoomRequestThrottler
 import kotlin.math.abs
@@ -66,6 +73,8 @@ data class SheerUiState(
   val timerOption: TimerOption = TimerOption.OFF,
   val zoomRatio: Float = 1.0f,
   val exposureEv: Float = 0.0f,
+  val focusIndicator: FocusIndicatorState = FocusIndicatorState(),
+  val manualSettings: ManualCameraSettings = ManualCameraSettings(),
   val activeSecondaryPanel: SecondaryPanel = SecondaryPanel.NONE,
   val selectedPresetId: String = SheerPresets.all.first().id,
   val isCapturing: Boolean = false,
@@ -155,6 +164,8 @@ class SheerViewModel internal constructor(
   private var timerJob: Job? = null
   private var profileLoadJob: Job? = null
   private var viewerLoadJob: Job? = null
+  private var focusDismissJob: Job? = null
+  private var focusIndicatorSequence: Long = 0L
 
   init {
     viewModelScope.launch {
@@ -226,6 +237,8 @@ class SheerViewModel internal constructor(
               if (bind.hasLogicalSubCameraSwitch) bind.activePhysicalCamera.matchedLensId else null
             _uiState.update { state ->
               val clampedZoom = state.zoomRatio.coerceIn(bind.minZoom, bind.maxZoom)
+              val sanitizedManual =
+                ManualExposureMath.sanitize(state.manualSettings, bind.manualCapabilities)
               val clampedEv = ExposureLimits.clampEv(state.exposureEv, exposureBounds)
               val nextNotice =
                 when {
@@ -239,8 +252,11 @@ class SheerViewModel internal constructor(
                 isFlashExpanded = if (!effectiveFlash.isControlEnabled) false else state.isFlashExpanded,
                 zoomRatio = clampedZoom,
                 exposureEv = clampedEv,
+                manualSettings = sanitizedManual,
                 activeSecondaryPanel =
-                  if (state.activeSecondaryPanel == SecondaryPanel.EXPOSURE && !exposureBounds.isSupported) {
+                  if (state.activeSecondaryPanel == SecondaryPanel.EXPOSURE &&
+                    (!exposureBounds.isSupported || sanitizedManual.isManualExposureActive)
+                  ) {
                     SecondaryPanel.NONE
                   } else {
                     state.activeSecondaryPanel
@@ -353,6 +369,7 @@ class SheerViewModel internal constructor(
       return
     }
     cancelPendingTimer()
+    resetFocusState()
     zoomThrottler.reset(1.0f)
     cameraController.applyExposureEv(0.0f)
     _uiState.update {
@@ -373,6 +390,7 @@ class SheerViewModel internal constructor(
     if (state.isCapturing || state.lensFacing != CameraLensFacing.REAR) return
     val bound = cameraBindState.value as? CameraBindState.Bound ?: return
     cancelPendingTimer()
+    resetFocusState()
     if (lens.switchStrategy == LensSwitchStrategy.LOGICAL_ZOOM_TARGET) {
       val bounds = ZoomLimits.resolveBounds(bound.minZoom, bound.maxZoom)
       val targetZoom = ZoomLimits.clamp(lens.zoomHint, bounds.minZoom, bounds.maxZoom)
@@ -523,13 +541,199 @@ class SheerViewModel internal constructor(
   fun setExposureEv(ev: Float) {
     val bound = cameraBindState.value as? CameraBindState.Bound
     val bounds = ExposureLimits.resolve(bound?.exposureRange, bound?.exposureStepEv ?: 0f)
-    if (!bounds.isSupported) {
-      _uiState.update { it.copy(exposureEv = 0.0f) }
+    if (!bounds.isSupported || _uiState.value.manualSettings.isManualExposureActive) {
+      if (!bounds.isSupported) {
+        _uiState.update { it.copy(exposureEv = 0.0f) }
+      }
       return
     }
     val clamped = ExposureLimits.clampEv(ev, bounds)
     cameraController.applyExposureEv(clamped)
     _uiState.update { it.copy(exposureEv = clamped) }
+  }
+
+  fun onViewfinderFocusTap(
+    viewX: Float,
+    viewY: Float,
+    normalizedX: Float,
+    normalizedY: Float,
+  ) {
+    triggerFocusMetering(
+      FocusMeteringRequest(
+        viewX = viewX,
+        viewY = viewY,
+        normalizedX = normalizedX.coerceIn(0f, 1f),
+        normalizedY = normalizedY.coerceIn(0f, 1f),
+        lockAfAe = false,
+      ),
+    )
+  }
+
+  fun onViewfinderFocusLongPress(
+    viewX: Float,
+    viewY: Float,
+    normalizedX: Float,
+    normalizedY: Float,
+  ) {
+    triggerFocusMetering(
+      FocusMeteringRequest(
+        viewX = viewX,
+        viewY = viewY,
+        normalizedX = normalizedX.coerceIn(0f, 1f),
+        normalizedY = normalizedY.coerceIn(0f, 1f),
+        lockAfAe = true,
+      ),
+    )
+  }
+
+  private fun triggerFocusMetering(request: FocusMeteringRequest) {
+    val bound = cameraBindState.value as? CameraBindState.Bound ?: return
+    focusDismissJob?.cancel()
+    val requestId = ++focusIndicatorSequence
+
+    if (!bound.manualCapabilities.isFocusMeteringSupported) {
+      _uiState.update {
+        it.copy(
+          focusIndicator =
+            FocusIndicatorState(
+              normalizedX = request.normalizedX,
+              normalizedY = request.normalizedY,
+              phase = FocusReticlePhase.FAILED,
+              isAfAeLocked = false,
+              requestId = requestId,
+            ),
+        )
+      }
+      scheduleFocusReticleFade(requestId, delayMs = 700L)
+      return
+    }
+
+    _uiState.update {
+      it.copy(
+        focusIndicator =
+          FocusIndicatorState(
+            normalizedX = request.normalizedX,
+            normalizedY = request.normalizedY,
+            phase = FocusReticlePhase.FOCUSING,
+            isAfAeLocked = false,
+            requestId = requestId,
+          ),
+      )
+    }
+
+    cameraController.startFocusAndMetering(request) { outcome ->
+      if (_uiState.value.focusIndicator.requestId != requestId) return@startFocusAndMetering
+      when (outcome) {
+        FocusMeteringOutcome.SUCCESS -> {
+          if (request.lockAfAe) {
+            _uiState.update {
+              it.copy(
+                focusIndicator =
+                  it.focusIndicator.copy(
+                    phase = FocusReticlePhase.LOCKED,
+                    isAfAeLocked = true,
+                  ),
+              )
+            }
+            _hapticEvents.tryEmit(SheerHapticCue.SELECTION_TICK)
+          } else {
+            _uiState.update {
+              it.copy(
+                focusIndicator =
+                  it.focusIndicator.copy(
+                    phase = FocusReticlePhase.FOCUSED,
+                    isAfAeLocked = false,
+                  ),
+              )
+            }
+            scheduleFocusReticleFade(requestId, delayMs = 950L)
+          }
+        }
+        FocusMeteringOutcome.CANCELLED -> {
+          _uiState.update { it.copy(focusIndicator = FocusIndicatorState()) }
+        }
+        FocusMeteringOutcome.NOT_FOCUSED,
+        FocusMeteringOutcome.UNSUPPORTED,
+        FocusMeteringOutcome.FAILED,
+        -> {
+          _uiState.update {
+            it.copy(
+              focusIndicator =
+                it.focusIndicator.copy(
+                  phase = FocusReticlePhase.FAILED,
+                  isAfAeLocked = false,
+                ),
+            )
+          }
+          scheduleFocusReticleFade(requestId, delayMs = 750L)
+        }
+      }
+    }
+  }
+
+  private fun scheduleFocusReticleFade(requestId: Long, delayMs: Long) {
+    focusDismissJob?.cancel()
+    focusDismissJob =
+      viewModelScope.launch {
+        delay(delayMs)
+        _uiState.update { state ->
+          if (state.focusIndicator.requestId == requestId && !state.focusIndicator.isAfAeLocked) {
+            state.copy(focusIndicator = FocusIndicatorState())
+          } else {
+            state
+          }
+        }
+      }
+  }
+
+  fun resetFocusState() {
+    focusDismissJob?.cancel()
+    focusDismissJob = null
+    focusIndicatorSequence++
+    cameraController.cancelFocusAndMetering()
+    _uiState.update { state ->
+      if (state.focusIndicator.isVisible || state.focusIndicator.isAfAeLocked) {
+        state.copy(focusIndicator = FocusIndicatorState())
+      } else {
+        state
+      }
+    }
+  }
+
+  fun setWhiteBalance(preset: WhiteBalancePreset) {
+    val bound = cameraBindState.value as? CameraBindState.Bound ?: return
+    val allowed =
+      if (preset in bound.manualCapabilities.supportedWhiteBalancePresets) preset
+      else WhiteBalancePreset.AUTO
+    val updated = _uiState.value.manualSettings.copy(whiteBalance = allowed)
+    cameraController.applyManualSettings(updated)
+    _uiState.update { it.copy(manualSettings = updated) }
+  }
+
+  fun setManualIso(iso: Int?) {
+    val bound = cameraBindState.value as? CameraBindState.Bound ?: return
+    val caps = bound.manualCapabilities
+    if (!caps.supportsManualIso && iso != null) return
+    val safeIso = iso?.let { ManualExposureMath.clampIso(it, caps) }
+    val updated = _uiState.value.manualSettings.copy(iso = safeIso)
+    cameraController.applyManualSettings(updated)
+    _uiState.update { it.copy(manualSettings = updated) }
+  }
+
+  fun setManualShutterSpeed(shutterNs: Long?) {
+    val bound = cameraBindState.value as? CameraBindState.Bound ?: return
+    val caps = bound.manualCapabilities
+    if (!caps.supportsManualShutter && shutterNs != null) return
+    val safeShutter = shutterNs?.let { ManualExposureMath.clampShutterNs(it, caps) }
+    val updated = _uiState.value.manualSettings.copy(shutterSpeedNs = safeShutter)
+    cameraController.applyManualSettings(updated)
+    _uiState.update { it.copy(manualSettings = updated) }
+  }
+
+  fun resetManualSettings() {
+    val reset = ManualCameraSettings()
+    cameraController.applyManualSettings(reset)
+    _uiState.update { it.copy(manualSettings = reset) }
   }
 
   fun setTimerOption(option: TimerOption) {

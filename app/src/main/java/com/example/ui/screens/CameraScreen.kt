@@ -79,11 +79,13 @@ import com.example.model.SecondaryPanel
 import com.example.model.SheerPresets
 import com.example.model.SheerSettings
 import com.example.model.TimerOption
+import com.example.model.WhiteBalancePreset
 import com.example.model.ZoomLimits
 import com.example.ui.components.SheerCameraCarousel
 import com.example.ui.components.SheerCompositionGridOverlay
 import com.example.ui.components.SheerControlButton
 import com.example.ui.components.SheerFlashSelector
+import com.example.ui.components.SheerFocusReticleOverlay
 import com.example.ui.components.SheerMetadataOverlay
 import com.example.ui.components.SheerPhotoThumbnail
 import com.example.ui.components.SheerPhysicalLensStrip
@@ -94,6 +96,7 @@ import com.example.ui.theme.SheerColors
 import com.example.ui.theme.SheerTheme
 import com.example.viewmodel.SheerUiState
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
 fun CameraScreen(
@@ -123,6 +126,12 @@ fun CameraScreen(
   onSelectCompositionGrid: (CompositionGridMode) -> Unit = {},
   onCycleGoldenSpiralOrientation: () -> Unit = {},
   onSelectCaptureResolution: (String) -> Unit = {},
+  onViewfinderFocusTap: (viewX: Float, viewY: Float, normalizedX: Float, normalizedY: Float) -> Unit = { _, _, _, _ -> },
+  onViewfinderFocusLongPress: (viewX: Float, viewY: Float, normalizedX: Float, normalizedY: Float) -> Unit = { _, _, _, _ -> },
+  onSelectWhiteBalance: (WhiteBalancePreset) -> Unit = {},
+  onSelectManualIso: (Int?) -> Unit = {},
+  onSelectManualShutterSpeed: (Long?) -> Unit = {},
+  onResetManualSettings: () -> Unit = {},
 ) {
   val context = LocalContext.current
   val view = LocalView.current
@@ -174,6 +183,8 @@ fun CameraScreen(
   val latestZoomRatio by rememberUpdatedState(uiState.zoomRatio)
   val latestOnPinchZoom by rememberUpdatedState(onPinchZoom)
   val latestOnZoomSettled by rememberUpdatedState(onZoomChange)
+  val latestOnFocusTap by rememberUpdatedState(onViewfinderFocusTap)
+  val latestOnFocusLongPress by rememberUpdatedState(onViewfinderFocusLongPress)
 
   SheerTheme(ivorySurface = false) {
     Box(
@@ -222,6 +233,7 @@ fun CameraScreen(
             )
           val minZoom = zoomBounds.minZoom
           val maxZoom = zoomBounds.maxZoom
+          val zoomAdjustable = zoomBounds.isAdjustable
 
           Box(
             modifier =
@@ -229,27 +241,88 @@ fun CameraScreen(
                 .clip(SheerTheme.radius.smallShape)
                 .background(SheerColors.PrimaryGraphite)
                 .border(0.75.dp, SheerColors.Slate.copy(alpha = 0.65f), SheerTheme.radius.smallShape)
-                .pointerInput(isBound, minZoom, maxZoom) {
-                  if (!isBound || !zoomBounds.isAdjustable) return@pointerInput
+                .pointerInput(isBound, minZoom, maxZoom, zoomAdjustable) {
+                  if (!isBound) return@pointerInput
+                  val touchSlop = viewConfiguration.touchSlop
+                  val longPressTimeoutMs = viewConfiguration.longPressTimeoutMillis
                   awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val downPos = down.position
+                    val downTimeMs = down.uptimeMillis
+                    var lastEventTimeMs = downTimeMs
                     var gestureZoom = latestZoomRatio
                     var didPinch = false
-                    do {
-                      val event = awaitPointerEvent()
-                      val pressedCount = event.changes.count { it.pressed }
-                      if (pressedCount >= 2) {
-                        val zoomFactor = event.calculateZoom()
-                        if (zoomFactor != 1f && zoomFactor.isFinite()) {
-                          didPinch = true
-                          gestureZoom = (gestureZoom * zoomFactor).coerceIn(minZoom, maxZoom)
-                          latestOnPinchZoom(gestureZoom)
-                          event.changes.forEach { it.consume() }
+                    var canceledAsMultiTouch = false
+                    var canceledAsDrag = false
+                    var longPressTriggered = false
+                    var anyPressed = true
+
+                    while (anyPressed) {
+                      val elapsed = (lastEventTimeMs - downTimeMs).coerceAtLeast(0L)
+                      val waitForLongPress =
+                        !canceledAsMultiTouch && !canceledAsDrag && !longPressTriggered
+                      val event =
+                        if (waitForLongPress) {
+                          val remaining = (longPressTimeoutMs - elapsed).coerceAtLeast(1L)
+                          withTimeoutOrNull(remaining) { awaitPointerEvent() }
+                        } else {
+                          awaitPointerEvent()
+                        }
+
+                      if (event == null) {
+                        if (waitForLongPress && size.width > 0 && size.height > 0) {
+                          longPressTriggered = true
+                          latestOnFocusLongPress(
+                            downPos.x,
+                            downPos.y,
+                            (downPos.x / size.width).coerceIn(0f, 1f),
+                            (downPos.y / size.height).coerceIn(0f, 1f),
+                          )
+                        }
+                        continue
+                      }
+                      event.changes.firstOrNull()?.let { first ->
+                        if (first.uptimeMillis > lastEventTimeMs) {
+                          lastEventTimeMs = first.uptimeMillis
                         }
                       }
-                    } while (event.changes.any { it.pressed })
+
+                      val pressedCount = event.changes.count { it.pressed }
+                      anyPressed = pressedCount > 0
+                      if (pressedCount >= 2) {
+                        canceledAsMultiTouch = true
+                        if (zoomAdjustable) {
+                          val zoomFactor = event.calculateZoom()
+                          if (zoomFactor != 1f && zoomFactor.isFinite()) {
+                            didPinch = true
+                            gestureZoom = (gestureZoom * zoomFactor).coerceIn(minZoom, maxZoom)
+                            latestOnPinchZoom(gestureZoom)
+                            event.changes.forEach { it.consume() }
+                          }
+                        }
+                      } else if (pressedCount == 1 && !canceledAsMultiTouch && !canceledAsDrag) {
+                        val moved = (event.changes.first().position - downPos).getDistance()
+                        if (moved > touchSlop) {
+                          canceledAsDrag = true
+                        }
+                      }
+                    }
+
                     if (didPinch) {
                       latestOnZoomSettled(gestureZoom)
+                    } else if (
+                      !canceledAsMultiTouch &&
+                      !canceledAsDrag &&
+                      !longPressTriggered &&
+                      size.width > 0 &&
+                      size.height > 0
+                    ) {
+                      latestOnFocusTap(
+                        downPos.x,
+                        downPos.y,
+                        (downPos.x / size.width).coerceIn(0f, 1f),
+                        (downPos.y / size.height).coerceIn(0f, 1f),
+                      )
                     }
                   }
                 }
@@ -275,6 +348,13 @@ fun CameraScreen(
                 SheerCompositionGridOverlay(
                   mode = settings.compositionGrid,
                   goldenSpiralOrientation = settings.goldenSpiralOrientation,
+                  modifier = Modifier.fillMaxSize(),
+                )
+              }
+
+              if (bound != null) {
+                SheerFocusReticleOverlay(
+                  focusState = uiState.focusIndicator,
                   modifier = Modifier.fillMaxSize(),
                 )
               }
@@ -398,6 +478,10 @@ fun CameraScreen(
             onSelectCompositionGrid = onSelectCompositionGrid,
             onCycleGoldenSpiralOrientation = onCycleGoldenSpiralOrientation,
             onSelectCaptureResolution = onSelectCaptureResolution,
+            onSelectWhiteBalance = onSelectWhiteBalance,
+            onSelectManualIso = onSelectManualIso,
+            onSelectManualShutterSpeed = onSelectManualShutterSpeed,
+            onResetManualSettings = onResetManualSettings,
           )
 
           Spacer(modifier = Modifier.height(SheerTheme.spacing.dp8))

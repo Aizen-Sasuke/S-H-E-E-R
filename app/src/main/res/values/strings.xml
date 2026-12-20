@@ -176,4 +176,19 @@
     <string name="saving_mode_both_desc">Keeps an original backup for side-by-side comparison alongside the filtered photo</string>
     <string name="saving_mode_filtered_title">Save filtered only</string>
     <string name="saving_mode_filtered_desc">Saves only the processed photo to minimize storage usage</string>
+
+    <!-- Phase 9B: Tap-to-Focus & Manual Sensor Controls -->
+    <string name="focus_ae_af_locked">AE/AF LOCK</string>
+    <string name="focus_failed">FOCUS FAILED</string>
+    <string name="focus_unsupported">FIXED FOCUS</string>
+    <string name="control_pro">PRO</string>
+    <string name="manual_sensor_section">Sensor controls</string>
+    <string name="manual_sensor_note">Physical hardware only — separate from virtual camera look.</string>
+    <string name="manual_wb_label">WB</string>
+    <string name="manual_iso_label">ISO</string>
+    <string name="manual_shutter_label">SHUTTER</string>
+    <string name="manual_auto">AUTO</string>
+    <string name="manual_reset">Reset to Auto</string>
+    <string name="manual_ae_unsupported">Manual ISO &amp; shutter unavailable on this lens.</string>
+    <string name="manual_wb_unsupported">Fixed Auto white balance on this lens.</string>
 </resources>

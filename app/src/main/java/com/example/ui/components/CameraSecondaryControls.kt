@@ -43,12 +43,14 @@ import com.example.model.CameraLensFacing
 import com.example.model.CaptureResolutionPreset
 import com.example.model.CompositionGridMode
 import com.example.model.ExposureLimits
+import com.example.model.ManualCameraCapabilities
 import com.example.model.PhysicalLensClassifier
 import com.example.model.PhysicalLensInfo
 import com.example.model.SecondaryPanel
 import com.example.model.SheerResolutionResolver
 import com.example.model.SheerSettings
 import com.example.model.TimerOption
+import com.example.model.WhiteBalancePreset
 import com.example.model.ZoomLimits
 import com.example.ui.theme.SheerColors
 import com.example.ui.theme.SheerTheme
@@ -146,9 +148,14 @@ fun SheerSecondaryControlsBar(
   onSelectCompositionGrid: (CompositionGridMode) -> Unit,
   onCycleGoldenSpiralOrientation: () -> Unit,
   onSelectCaptureResolution: (String) -> Unit,
+  onSelectWhiteBalance: (WhiteBalancePreset) -> Unit = {},
+  onSelectManualIso: (Int?) -> Unit = {},
+  onSelectManualShutterSpeed: (Long?) -> Unit = {},
+  onResetManualSettings: () -> Unit = {},
 ) {
   val isBound = bindState is CameraBindState.Bound
   val bound = bindState as? CameraBindState.Bound
+  val manualCapabilities = bound?.manualCapabilities ?: ManualCameraCapabilities()
   val zoomBounds =
     ZoomLimits.resolveBounds(
       reportedMinZoom = bound?.minZoom ?: ZoomLimits.DEFAULT_MIN_ZOOM,
@@ -164,7 +171,8 @@ fun SheerSecondaryControlsBar(
         stepEv = bound?.exposureStepEv ?: 0f,
       )
     }
-  val isExposureSupported = isBound && exposureBounds.isSupported
+  val isExposureSupported =
+    isBound && exposureBounds.isSupported && !uiState.manualSettings.isManualExposureActive
   val zoomStops =
     remember(minZ, maxZ, bound?.availableRearLenses) {
       if (!zoomBounds.isAdjustable) {
@@ -426,6 +434,17 @@ fun SheerSecondaryControlsBar(
               )
             }
           }
+          SecondaryPanel.MANUAL -> {
+            ManualSensorControlsPanel(
+              capabilities = manualCapabilities,
+              settings = uiState.manualSettings,
+              enabled = isBound && !uiState.isCapturing,
+              onSelectWhiteBalance = onSelectWhiteBalance,
+              onSelectIso = onSelectManualIso,
+              onSelectShutterSpeed = onSelectManualShutterSpeed,
+              onResetManualSettings = onResetManualSettings,
+            )
+          }
           SecondaryPanel.NONE -> Unit
         }
       }
@@ -449,6 +468,13 @@ fun SheerSecondaryControlsBar(
         enabled = isExposureSupported,
         onClick = { onToggleSecondaryPanel(SecondaryPanel.EXPOSURE) },
         testTag = "secondary_ev_chip",
+      )
+      SecondaryToggleChip(
+        label = stringResource(R.string.control_pro),
+        selected = uiState.activeSecondaryPanel == SecondaryPanel.MANUAL || uiState.manualSettings.isAnyManualActive,
+        enabled = isBound && manualCapabilities.supportsAnyManualControl && !uiState.isCapturing,
+        onClick = { onToggleSecondaryPanel(SecondaryPanel.MANUAL) },
+        testTag = "secondary_pro_chip",
       )
       SecondaryToggleChip(
         label = "${stringResource(R.string.control_timer)} ${uiState.timerOption.label}",

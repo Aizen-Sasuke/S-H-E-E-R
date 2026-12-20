@@ -21,10 +21,13 @@ import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
+import androidx.camera.core.CameraControl
 import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.MeteringPointFactory
 import androidx.camera.core.Preview
 import androidx.camera.core.UseCaseGroup
 import androidx.camera.core.ViewPort
@@ -49,7 +52,13 @@ import com.example.model.AspectRatioOption
 import com.example.model.CameraLensFacing
 import com.example.model.ExposureLimits
 import com.example.model.FlashMode
+import com.example.model.FocusMeteringOutcome
+import com.example.model.FocusMeteringRequest
 import com.example.model.LensSwitchStrategy
+import com.example.model.ManualCameraCapabilities
+import com.example.model.ManualCameraCapabilitiesResolver
+import com.example.model.ManualCameraSettings
+import com.example.model.ManualExposureMath
 import com.example.model.PhysicalLensInfo
 import com.example.model.PhysicalLensRole
 import com.example.model.PhysicalSensorConfirmation
@@ -58,7 +67,9 @@ import com.example.model.SheerResolutionResolver
 import com.example.model.SupportedResolution
 import com.example.model.ZoomLimits
 import java.lang.ref.WeakReference
+import java.util.concurrent.CancellationException
 import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.channels.BufferOverflow
@@ -91,6 +102,7 @@ sealed interface CameraBindState {
     val lensFallbackNotice: String? = null,
     val availableLensFacings: Set<CameraLensFacing> =
       setOf(CameraLensFacing.REAR, CameraLensFacing.FRONT),
+    val manualCapabilities: ManualCameraCapabilities = ManualCameraCapabilities(),
   ) : CameraBindState {
     /**
      * Effective hardware flash capability for the currently bound lens.
@@ -161,6 +173,8 @@ internal interface CameraSessionHandle {
     get() = ActivePhysicalCameraState()
   val lensFallbackNotice: String?
     get() = null
+  val manualCapabilities: ManualCameraCapabilities
+    get() = ManualCameraCapabilities()
 
   fun observeZoomState(onZoomChanged: (Float) -> Unit) {}
 
@@ -181,6 +195,17 @@ internal interface CameraSessionHandle {
   fun setFlashMode(flashMode: FlashMode)
 
   fun setAntiFlickerMode(mode: AntiFlickerMode) {}
+
+  fun applyManualSettings(settings: ManualCameraSettings) {}
+
+  fun startFocusAndMetering(
+    request: FocusMeteringRequest,
+    onResult: (FocusMeteringOutcome) -> Unit,
+  ) {
+    onResult(FocusMeteringOutcome.UNSUPPORTED)
+  }
+
+  fun cancelFocusAndMetering() {}
 
   fun setTargetRotation(rotation: Int)
 
@@ -221,6 +246,26 @@ internal interface CameraProviderHandle {
     usePreviewEffect: Boolean = true,
     onPreviewEffectError: (Throwable) -> Unit,
   ): CameraSessionHandle
+
+  fun bindWithMetering(
+    lifecycleOwner: LifecycleOwner,
+    surfaceProvider: Preview.SurfaceProvider?,
+    meteringPointFactoryProvider: () -> MeteringPointFactory?,
+    config: CameraBindConfig,
+    flashMode: FlashMode,
+    imagingProfile: ImagingProfileSpec,
+    usePreviewEffect: Boolean = true,
+    onPreviewEffectError: (Throwable) -> Unit,
+  ): CameraSessionHandle =
+    bind(
+      lifecycleOwner = lifecycleOwner,
+      surfaceProvider = surfaceProvider,
+      config = config,
+      flashMode = flashMode,
+      imagingProfile = imagingProfile,
+      usePreviewEffect = usePreviewEffect,
+      onPreviewEffectError = onPreviewEffectError,
+    )
 }
 
 internal interface CameraBackend {
@@ -269,6 +314,7 @@ class SheerCameraController internal constructor(
 
   private var bindGeneration: Long = 0L
   private var zoomRequestGeneration: Long = 0L
+  private var focusRequestGeneration: Long = 0L
   private var lastConfirmedZoomRatio: Float = 1.0f
   private var activeConfig: CameraBindConfig? = null
   private var pendingConfig: CameraBindConfig? = null
@@ -287,6 +333,7 @@ class SheerCameraController internal constructor(
 
   private var latestFlashMode: FlashMode = FlashMode.OFF
   private var latestAntiFlickerMode: AntiFlickerMode = AntiFlickerMode.AUTO
+  private var latestManualSettings: ManualCameraSettings = ManualCameraSettings()
   private var latestZoomRatio: Float = 1.0f
   private var latestExposureEv: Float = 0.0f
   private var latestImagingProfile: ImagingProfileSpec = SheerImagingProfiles.Neutral
@@ -379,9 +426,10 @@ class SheerCameraController internal constructor(
           var isBindCallInProgress = true
           var deferredBindTimeError: Throwable? = null
           val session =
-            provider.bind(
+            provider.bindWithMetering(
               lifecycleOwner = lifecycleOwner,
               surfaceProvider = previewView?.surfaceProvider,
+              meteringPointFactoryProvider = { lastPreviewViewRef?.get()?.meteringPointFactory },
               config = config,
               flashMode = latestFlashMode,
               imagingProfile = latestImagingProfile,
@@ -466,8 +514,13 @@ class SheerCameraController internal constructor(
     activeConfig = config
     pendingConfig = null
 
+    focusRequestGeneration++
     session.setFlashMode(latestFlashMode)
     session.setAntiFlickerMode(latestAntiFlickerMode)
+    val sanitizedManual =
+      ManualExposureMath.sanitize(latestManualSettings, session.manualCapabilities)
+    latestManualSettings = sanitizedManual
+    session.applyManualSettings(sanitizedManual)
     session.setImagingProfile(latestImagingProfile)
     val initialBounds = ZoomLimits.resolveBounds(session.minZoom, session.maxZoom)
     val clampedZoom = latestZoomRatio.coerceIn(initialBounds.minZoom, initialBounds.maxZoom)
@@ -499,6 +552,7 @@ class SheerCameraController internal constructor(
         activePhysicalCamera = session.activePhysicalCameraState,
         lensFallbackNotice = session.lensFallbackNotice,
         availableLensFacings = _availableLensFacings.value,
+        manualCapabilities = session.manualCapabilities,
       )
 
     session.observeZoomStateDetails { snapshot ->
@@ -598,9 +652,10 @@ class SheerCameraController internal constructor(
       }
       provider.unbindAll()
       val fallbackSession =
-        provider.bind(
+        provider.bindWithMetering(
           lifecycleOwner = lifecycleOwner,
           surfaceProvider = previewView?.surfaceProvider,
+          meteringPointFactoryProvider = { lastPreviewViewRef?.get()?.meteringPointFactory },
           config = config,
           flashMode = latestFlashMode,
           imagingProfile = latestImagingProfile,
@@ -642,6 +697,42 @@ class SheerCameraController internal constructor(
   fun setAntiFlickerMode(mode: AntiFlickerMode) {
     latestAntiFlickerMode = mode
     activeSession?.setAntiFlickerMode(mode)
+  }
+
+  fun applyManualSettings(settings: ManualCameraSettings) {
+    val session = activeSession
+    val sanitized =
+      if (session != null) ManualExposureMath.sanitize(settings, session.manualCapabilities)
+      else settings
+    latestManualSettings = sanitized
+    session?.applyManualSettings(sanitized)
+  }
+
+  fun startFocusAndMetering(
+    request: FocusMeteringRequest,
+    onResult: (FocusMeteringOutcome) -> Unit,
+  ) {
+    val session = activeSession
+    if (session == null || _bindState.value !is CameraBindState.Bound) {
+      onResult(FocusMeteringOutcome.UNSUPPORTED)
+      return
+    }
+    if (!session.manualCapabilities.isFocusMeteringSupported) {
+      onResult(FocusMeteringOutcome.UNSUPPORTED)
+      return
+    }
+    val bindGen = bindGeneration
+    val focusGen = ++focusRequestGeneration
+    session.startFocusAndMetering(request) { outcome ->
+      if (bindGen == bindGeneration && focusGen == focusRequestGeneration && activeSession === session) {
+        onResult(outcome)
+      }
+    }
+  }
+
+  fun cancelFocusAndMetering() {
+    focusRequestGeneration++
+    activeSession?.cancelFocusAndMetering()
   }
 
   fun updateTargetRotation(rotation: Int) {
@@ -722,8 +813,10 @@ class SheerCameraController internal constructor(
   fun unbind() {
     bindGeneration++
     zoomRequestGeneration++
+    focusRequestGeneration++
     pendingConfig = null
     activeConfig = null
+    activeSession?.cancelFocusAndMetering()
     activeSession?.release()
     activeSession = null
     lastLifecycleOwnerRef = null
@@ -993,6 +1086,27 @@ private class CameraXProviderHandle(
     imagingProfile: ImagingProfileSpec,
     usePreviewEffect: Boolean,
     onPreviewEffectError: (Throwable) -> Unit,
+  ): CameraSessionHandle =
+    bindWithMetering(
+      lifecycleOwner = lifecycleOwner,
+      surfaceProvider = surfaceProvider,
+      meteringPointFactoryProvider = { null },
+      config = config,
+      flashMode = flashMode,
+      imagingProfile = imagingProfile,
+      usePreviewEffect = usePreviewEffect,
+      onPreviewEffectError = onPreviewEffectError,
+    )
+
+  override fun bindWithMetering(
+    lifecycleOwner: LifecycleOwner,
+    surfaceProvider: Preview.SurfaceProvider?,
+    meteringPointFactoryProvider: () -> MeteringPointFactory?,
+    config: CameraBindConfig,
+    flashMode: FlashMode,
+    imagingProfile: ImagingProfileSpec,
+    usePreviewEffect: Boolean,
+    onPreviewEffectError: (Throwable) -> Unit,
   ): CameraSessionHandle {
     val discoveredRearLenses =
       if (config.lensFacing == CameraLensFacing.REAR) discoverRearLenses() else emptyList()
@@ -1141,6 +1255,7 @@ private class CameraXProviderHandle(
         val camera = provider.bindToLifecycle(lifecycleOwner, selector, groupBuilder.build())
         val actualCameraId = cameraIdForInfo(camera.cameraInfo)
         val actualSupportedResolutions = querySupportedJpegSizes(camera.cameraInfo)
+        val manualCapabilities = queryManualCapabilities(camera.cameraInfo)
         val boundMetadata =
           resolveBoundCameraMetadata(
             lensFacing = config.lensFacing,
@@ -1172,10 +1287,12 @@ private class CameraXProviderHandle(
           previewProcessor = glProcessor,
           physicalCameraTracker = effectiveTracker,
           mainExecutor = mainExecutor,
+          meteringPointFactoryProvider = meteringPointFactoryProvider,
           availableRearLenses = discoveredRearLenses,
           activeLens = boundMetadata.activeLens,
           supportedResolutions = boundMetadata.supportedResolutions,
           resolvedCaptureResolution = boundMetadata.resolvedCaptureResolution,
+          manualCapabilities = manualCapabilities,
           lensFallbackNotice = boundMetadata.lensFallbackNotice,
         )
       } catch (t: Throwable) {
@@ -1348,6 +1465,20 @@ private class CameraXProviderHandle(
       SheerResolutionResolver.sanitizeSupportedSizes(sizes)
     }.getOrDefault(emptyList())
 
+  private fun queryManualCapabilities(info: CameraInfo): ManualCameraCapabilities =
+    runCatching {
+      val c2 = Camera2CameraInfo.from(info)
+      ManualCameraCapabilitiesResolver.fromCamera2(
+        availableAwbModes = c2.getCameraCharacteristic(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES),
+        availableAeModes = c2.getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES),
+        availableCapabilities = c2.getCameraCharacteristic(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES),
+        sensitivityRange = c2.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE),
+        exposureTimeRangeNs = c2.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE),
+        maxRegionsAf = c2.getCameraCharacteristic(CameraCharacteristics.CONTROL_MAX_REGIONS_AF),
+        maxRegionsAe = c2.getCameraCharacteristic(CameraCharacteristics.CONTROL_MAX_REGIONS_AE),
+      )
+    }.getOrDefault(ManualCameraCapabilities())
+
   private fun CameraLensFacing.toSelector(): CameraSelector =
     when (this) {
       CameraLensFacing.REAR -> CameraSelector.DEFAULT_BACK_CAMERA
@@ -1363,14 +1494,18 @@ private class CameraXSessionHandle(
   private val previewProcessor: SheerGlPreviewProcessor?,
   private val physicalCameraTracker: ActivePhysicalCameraTracker,
   private val mainExecutor: Executor,
+  private val meteringPointFactoryProvider: () -> MeteringPointFactory?,
   override val availableRearLenses: List<PhysicalLensInfo>,
   override val activeLens: PhysicalLensInfo?,
   override val supportedResolutions: List<SupportedResolution>,
   override val resolvedCaptureResolution: ResolvedCaptureResolution?,
+  override val manualCapabilities: ManualCameraCapabilities = ManualCameraCapabilities(),
   override val lensFallbackNotice: String? = null,
 ) : CameraSessionHandle {
 
   private var zoomObserver: Observer<ZoomState>? = null
+  private var lastAntiFlickerMode: AntiFlickerMode = AntiFlickerMode.AUTO
+  private var lastManualSettings: ManualCameraSettings = ManualCameraSettings()
 
   fun withLensFallbackNotice(notice: String): CameraXSessionHandle =
     CameraXSessionHandle(
@@ -1380,10 +1515,12 @@ private class CameraXSessionHandle(
       previewProcessor = previewProcessor,
       physicalCameraTracker = physicalCameraTracker,
       mainExecutor = mainExecutor,
+      meteringPointFactoryProvider = meteringPointFactoryProvider,
       availableRearLenses = availableRearLenses,
       activeLens = activeLens,
       supportedResolutions = supportedResolutions,
       resolvedCaptureResolution = resolvedCaptureResolution,
+      manualCapabilities = manualCapabilities,
       lensFallbackNotice = notice,
     )
 
@@ -1453,16 +1590,125 @@ private class CameraXSessionHandle(
   }
 
   override fun setAntiFlickerMode(mode: AntiFlickerMode) {
+    lastAntiFlickerMode = mode
+    pushCaptureRequestOptions()
+  }
+
+  override fun applyManualSettings(settings: ManualCameraSettings) {
+    lastManualSettings = ManualExposureMath.sanitize(settings, manualCapabilities)
+    pushCaptureRequestOptions()
+  }
+
+  private fun pushCaptureRequestOptions() {
     runCatching {
-      val options =
+      val sanitized = ManualExposureMath.sanitize(lastManualSettings, manualCapabilities)
+      val builder =
         CaptureRequestOptions.Builder()
           .setCaptureRequestOption(
             CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
-            mode.camera2Mode,
+            lastAntiFlickerMode.camera2Mode,
           )
-          .build()
-      Camera2CameraControl.from(camera.cameraControl).addCaptureRequestOptions(options)
+          .setCaptureRequestOption(
+            CaptureRequest.CONTROL_AWB_MODE,
+            sanitized.whiteBalance.camera2AwbMode,
+          )
+      val manualAePair = ManualExposureMath.resolveManualAePair(sanitized, manualCapabilities)
+      if (manualAePair != null) {
+        builder.setCaptureRequestOption(
+          CaptureRequest.CONTROL_AE_MODE,
+          CaptureRequest.CONTROL_AE_MODE_OFF,
+        )
+        manualAePair.first?.let { iso ->
+          builder.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, iso)
+        }
+        manualAePair.second?.let { shutterNs ->
+          builder.setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, shutterNs)
+        }
+      } else {
+        builder.setCaptureRequestOption(
+          CaptureRequest.CONTROL_AE_MODE,
+          CaptureRequest.CONTROL_AE_MODE_ON,
+        )
+      }
+      Camera2CameraControl.from(camera.cameraControl).setCaptureRequestOptions(builder.build())
     }
+  }
+
+  override fun startFocusAndMetering(
+    request: FocusMeteringRequest,
+    onResult: (FocusMeteringOutcome) -> Unit,
+  ) {
+    val factory = meteringPointFactoryProvider()
+    if (factory == null || !manualCapabilities.isFocusMeteringSupported) {
+      mainExecutor.execute { onResult(FocusMeteringOutcome.UNSUPPORTED) }
+      return
+    }
+    val point =
+      runCatching { factory.createPoint(request.viewX, request.viewY) }
+        .getOrElse {
+          mainExecutor.execute { onResult(FocusMeteringOutcome.FAILED) }
+          return
+        }
+
+    fun buildAction(flags: Int): FocusMeteringAction =
+      FocusMeteringAction.Builder(point, flags)
+        .apply {
+          if (request.lockAfAe) {
+            disableAutoCancel()
+          } else {
+            setAutoCancelDuration(3L, TimeUnit.SECONDS)
+          }
+        }
+        .build()
+
+    val afAeAction = buildAction(FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
+    val action =
+      when {
+        runCatching { camera.cameraInfo.isFocusMeteringSupported(afAeAction) }.getOrDefault(false) ->
+          afAeAction
+        runCatching {
+          val aeOnly = buildAction(FocusMeteringAction.FLAG_AE)
+          camera.cameraInfo.isFocusMeteringSupported(aeOnly)
+        }.getOrDefault(false) -> buildAction(FocusMeteringAction.FLAG_AE)
+        else -> {
+          mainExecutor.execute { onResult(FocusMeteringOutcome.UNSUPPORTED) }
+          return
+        }
+      }
+
+    val future =
+      runCatching { camera.cameraControl.startFocusAndMetering(action) }
+        .getOrElse {
+          mainExecutor.execute { onResult(FocusMeteringOutcome.FAILED) }
+          return
+        }
+    future.addListener(
+      {
+        val outcome =
+          try {
+            val result = future.get()
+            if (result.isFocusSuccessful) FocusMeteringOutcome.SUCCESS
+            else FocusMeteringOutcome.NOT_FOCUSED
+          } catch (e: java.util.concurrent.ExecutionException) {
+            val cause = e.cause
+            if (cause is CancellationException || cause is CameraControl.OperationCanceledException) {
+              FocusMeteringOutcome.CANCELLED
+            } else {
+              FocusMeteringOutcome.FAILED
+            }
+          } catch (_: CancellationException) {
+            FocusMeteringOutcome.CANCELLED
+          } catch (_: Throwable) {
+            FocusMeteringOutcome.FAILED
+          }
+        onResult(outcome)
+      },
+      mainExecutor,
+    )
+  }
+
+  override fun cancelFocusAndMetering() {
+    runCatching { camera.cameraControl.cancelFocusAndMetering() }
   }
 
   override fun setTargetRotation(rotation: Int) {
