@@ -77,6 +77,7 @@ import com.example.model.SecondaryPanel
 import com.example.model.SheerPresets
 import com.example.model.SheerSettings
 import com.example.model.TimerOption
+import com.example.model.ZoomLimits
 import com.example.ui.components.SheerCameraCarousel
 import com.example.ui.components.SheerCompositionGridOverlay
 import com.example.ui.components.SheerControlButton
@@ -202,8 +203,13 @@ fun CameraScreen(
             }
 
           val isBound = bound != null
-          val minZoom = bound?.minZoom ?: 1.0f
-          val maxZoom = (bound?.maxZoom ?: 4.0f).coerceAtLeast(minZoom)
+          val zoomBounds =
+            ZoomLimits.resolveBounds(
+              reportedMinZoom = bound?.minZoom ?: ZoomLimits.DEFAULT_MIN_ZOOM,
+              reportedMaxZoom = bound?.maxZoom ?: ZoomLimits.DEFAULT_MAX_ZOOM,
+            )
+          val minZoom = zoomBounds.minZoom
+          val maxZoom = zoomBounds.maxZoom
 
           Box(
             modifier =
@@ -212,7 +218,7 @@ fun CameraScreen(
                 .background(SheerColors.PrimaryGraphite)
                 .border(0.75.dp, SheerColors.Slate.copy(alpha = 0.65f), SheerTheme.radius.smallShape)
                 .pointerInput(isBound, minZoom, maxZoom) {
-                  if (!isBound || maxZoom <= minZoom) return@pointerInput
+                  if (!isBound || !zoomBounds.isAdjustable) return@pointerInput
                   awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
                     var gestureZoom = latestZoomRatio

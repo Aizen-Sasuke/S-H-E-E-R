@@ -54,12 +54,17 @@ import com.example.model.PhysicalSensorConfirmation
 import com.example.model.ResolvedCaptureResolution
 import com.example.model.SheerResolutionResolver
 import com.example.model.SupportedResolution
+import com.example.model.ZoomLimits
 import java.lang.ref.WeakReference
 import java.util.concurrent.Executor
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 sealed interface CameraBindState {
@@ -96,6 +101,12 @@ data class CameraBindConfig(
   val preferredCaptureResolutionKey: String = SheerResolutionResolver.PREF_AUTO,
 )
 
+internal data class ZoomStateSnapshot(
+  val zoomRatio: Float,
+  val minZoomRatio: Float,
+  val maxZoomRatio: Float,
+)
+
 internal interface CameraSessionHandle {
   val minZoom: Float
   val maxZoom: Float
@@ -120,6 +131,18 @@ internal interface CameraSessionHandle {
 
   fun observeZoomState(onZoomChanged: (Float) -> Unit) {}
 
+  fun observeZoomStateDetails(onZoomChanged: (ZoomStateSnapshot) -> Unit) {
+    observeZoomState { ratio ->
+      onZoomChanged(
+        ZoomStateSnapshot(
+          zoomRatio = ratio,
+          minZoomRatio = minZoom,
+          maxZoomRatio = maxZoom,
+        ),
+      )
+    }
+  }
+
   fun observeActivePhysicalCamera(onChanged: (ActivePhysicalCameraState) -> Unit) {}
 
   fun setFlashMode(flashMode: FlashMode)
@@ -129,6 +152,14 @@ internal interface CameraSessionHandle {
   fun setTargetRotation(rotation: Int)
 
   fun applyZoom(zoomRatio: Float)
+
+  fun applyZoomWithResult(
+    zoomRatio: Float,
+    onResult: (Result<Unit>) -> Unit,
+  ) {
+    applyZoom(zoomRatio)
+    onResult(Result.success(Unit))
+  }
 
   fun applyExposureEv(targetEv: Float)
 
@@ -193,7 +224,16 @@ class SheerCameraController internal constructor(
   private val _liveZoomRatio = MutableStateFlow(1.0f)
   val liveZoomRatio: StateFlow<Float> = _liveZoomRatio.asStateFlow()
 
+  private val _zoomFailureRollback =
+    MutableSharedFlow<Float>(
+      extraBufferCapacity = 4,
+      onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+  val zoomFailureRollback: SharedFlow<Float> = _zoomFailureRollback.asSharedFlow()
+
   private var bindGeneration: Long = 0L
+  private var zoomRequestGeneration: Long = 0L
+  private var lastConfirmedZoomRatio: Float = 1.0f
   private var activeConfig: CameraBindConfig? = null
   private var pendingConfig: CameraBindConfig? = null
   private var activeProvider: CameraProviderHandle? = null
@@ -382,37 +422,20 @@ class SheerCameraController internal constructor(
     session.setFlashMode(latestFlashMode)
     session.setAntiFlickerMode(latestAntiFlickerMode)
     session.setImagingProfile(latestImagingProfile)
-    val clampedZoom = latestZoomRatio.coerceIn(session.minZoom, session.maxZoom)
+    val initialBounds = ZoomLimits.resolveBounds(session.minZoom, session.maxZoom)
+    val clampedZoom = latestZoomRatio.coerceIn(initialBounds.minZoom, initialBounds.maxZoom)
+    val initialConfirmedZoom =
+      ZoomLimits.clamp(session.currentZoomRatio, initialBounds.minZoom, initialBounds.maxZoom)
     latestZoomRatio = clampedZoom
-    session.applyZoom(clampedZoom)
+    lastConfirmedZoomRatio = initialConfirmedZoom
+    _liveZoomRatio.value = initialConfirmedZoom
     session.applyExposureEv(latestExposureEv)
-    _liveZoomRatio.value = clampedZoom
-
-    session.observeZoomState { reportedZoom ->
-      if (generation == bindGeneration) {
-        val safeZoom = reportedZoom.coerceIn(session.minZoom, session.maxZoom)
-        _liveZoomRatio.value = safeZoom
-        val current = _bindState.value
-        if (current is CameraBindState.Bound && abs(current.liveZoomRatio - safeZoom) > 0.005f) {
-          _bindState.value = current.copy(liveZoomRatio = safeZoom)
-        }
-      }
-    }
-
-    session.observeActivePhysicalCamera { physicalState ->
-      if (generation == bindGeneration) {
-        val current = _bindState.value
-        if (current is CameraBindState.Bound && current.activePhysicalCamera != physicalState) {
-          _bindState.value = current.copy(activePhysicalCamera = physicalState)
-        }
-      }
-    }
 
     val lenses = session.availableRearLenses
     _bindState.value =
       CameraBindState.Bound(
-        minZoom = session.minZoom,
-        maxZoom = session.maxZoom,
+        minZoom = initialBounds.minZoom,
+        maxZoom = initialBounds.maxZoom,
         hasFlash = session.hasFlash,
         exposureRange = session.exposureRange,
         exposureStepEv = session.exposureStepEv,
@@ -421,11 +444,49 @@ class SheerCameraController internal constructor(
         activeLens = session.activeLens,
         supportedResolutions = session.supportedResolutions,
         resolvedCaptureResolution = session.resolvedCaptureResolution,
-        liveZoomRatio = clampedZoom,
+        liveZoomRatio = initialConfirmedZoom,
         hasLogicalSubCameraSwitch = lenses.any { it.isLogicalSubCamera },
         activePhysicalCamera = session.activePhysicalCameraState,
         lensFallbackNotice = session.lensFallbackNotice,
       )
+
+    session.observeZoomStateDetails { snapshot ->
+      if (generation == bindGeneration && activeSession === session) {
+        val nextBounds = ZoomLimits.resolveBounds(snapshot.minZoomRatio, snapshot.maxZoomRatio)
+        val current = _bindState.value as? CameraBindState.Bound ?: return@observeZoomStateDetails
+        val boundsChanged =
+          abs(current.minZoom - nextBounds.minZoom) > 0.001f ||
+            abs(current.maxZoom - nextBounds.maxZoom) > 0.001f
+        val safeZoom = ZoomLimits.clamp(snapshot.zoomRatio, nextBounds.minZoom, nextBounds.maxZoom)
+        lastConfirmedZoomRatio = safeZoom
+        if (latestZoomRatio < nextBounds.minZoom || latestZoomRatio > nextBounds.maxZoom) {
+          latestZoomRatio = latestZoomRatio.coerceIn(nextBounds.minZoom, nextBounds.maxZoom)
+        }
+        if (abs(_liveZoomRatio.value - safeZoom) > 0.005f) {
+          _liveZoomRatio.value = safeZoom
+        }
+        val zoomChanged = abs(current.liveZoomRatio - safeZoom) > 0.005f
+        if (boundsChanged || zoomChanged) {
+          _bindState.value =
+            current.copy(
+              minZoom = nextBounds.minZoom,
+              maxZoom = nextBounds.maxZoom,
+              liveZoomRatio = if (zoomChanged) safeZoom else current.liveZoomRatio,
+            )
+        }
+      }
+    }
+
+    session.observeActivePhysicalCamera { physicalState ->
+      if (generation == bindGeneration && activeSession === session) {
+        val current = _bindState.value
+        if (current is CameraBindState.Bound && current.activePhysicalCamera != physicalState) {
+          _bindState.value = current.copy(activePhysicalCamera = physicalState)
+        }
+      }
+    }
+
+    applyZoomInternal(session = session, zoomRatio = clampedZoom, bindGen = generation)
   }
 
   private fun handleAsyncPreviewEffectFailure(
@@ -537,11 +598,56 @@ class SheerCameraController internal constructor(
   }
 
   fun applyZoom(zoomRatio: Float) {
-    latestZoomRatio = zoomRatio
-    val session = activeSession ?: return
-    val clamped = zoomRatio.coerceIn(session.minZoom, session.maxZoom)
-    session.applyZoom(clamped)
-    _liveZoomRatio.value = clamped
+    val session = activeSession
+    if (session == null) {
+      latestZoomRatio = zoomRatio
+      return
+    }
+    applyZoomInternal(session = session, zoomRatio = zoomRatio, bindGen = bindGeneration)
+  }
+
+  private fun applyZoomInternal(
+    session: CameraSessionHandle,
+    zoomRatio: Float,
+    bindGen: Long,
+  ) {
+    val currentBound = _bindState.value as? CameraBindState.Bound
+    val bounds =
+      if (currentBound != null) {
+        ZoomLimits.resolveBounds(currentBound.minZoom, currentBound.maxZoom)
+      } else {
+        ZoomLimits.resolveBounds(session.minZoom, session.maxZoom)
+      }
+    val clamped = ZoomLimits.clamp(zoomRatio, bounds.minZoom, bounds.maxZoom)
+    latestZoomRatio = clamped
+    val requestGen = ++zoomRequestGeneration
+
+    session.applyZoomWithResult(clamped) { result ->
+      if (bindGen != bindGeneration || requestGen != zoomRequestGeneration || activeSession !== session) {
+        return@applyZoomWithResult
+      }
+      val boundNow = _bindState.value as? CameraBindState.Bound
+      val latestBounds =
+        if (boundNow != null) ZoomLimits.resolveBounds(boundNow.minZoom, boundNow.maxZoom)
+        else bounds
+      if (result.isSuccess) {
+        val confirmed = ZoomLimits.clamp(clamped, latestBounds.minZoom, latestBounds.maxZoom)
+        lastConfirmedZoomRatio = confirmed
+        _liveZoomRatio.value = confirmed
+        if (boundNow != null && abs(boundNow.liveZoomRatio - confirmed) > 0.005f) {
+          _bindState.value = boundNow.copy(liveZoomRatio = confirmed)
+        }
+      } else {
+        val rollback =
+          ZoomLimits.clamp(lastConfirmedZoomRatio, latestBounds.minZoom, latestBounds.maxZoom)
+        latestZoomRatio = rollback
+        _liveZoomRatio.value = rollback
+        if (boundNow != null && abs(boundNow.liveZoomRatio - rollback) > 0.005f) {
+          _bindState.value = boundNow.copy(liveZoomRatio = rollback)
+        }
+        _zoomFailureRollback.tryEmit(rollback)
+      }
+    }
   }
 
   fun applyExposureEv(targetEv: Float) {
@@ -564,6 +670,7 @@ class SheerCameraController internal constructor(
 
   fun unbind() {
     bindGeneration++
+    zoomRequestGeneration++
     pendingConfig = null
     activeConfig = null
     activeSession?.release()
@@ -1005,6 +1112,7 @@ private class CameraXProviderHandle(
           imageCapture = imageCapture,
           previewProcessor = glProcessor,
           physicalCameraTracker = effectiveTracker,
+          mainExecutor = mainExecutor,
           availableRearLenses = discoveredRearLenses,
           activeLens = boundMetadata.activeLens,
           supportedResolutions = boundMetadata.supportedResolutions,
@@ -1195,6 +1303,7 @@ private class CameraXSessionHandle(
   private val imageCapture: ImageCapture,
   private val previewProcessor: SheerGlPreviewProcessor?,
   private val physicalCameraTracker: ActivePhysicalCameraTracker,
+  private val mainExecutor: Executor,
   override val availableRearLenses: List<PhysicalLensInfo>,
   override val activeLens: PhysicalLensInfo?,
   override val supportedResolutions: List<SupportedResolution>,
@@ -1211,6 +1320,7 @@ private class CameraXSessionHandle(
       imageCapture = imageCapture,
       previewProcessor = previewProcessor,
       physicalCameraTracker = physicalCameraTracker,
+      mainExecutor = mainExecutor,
       availableRearLenses = availableRearLenses,
       activeLens = activeLens,
       supportedResolutions = supportedResolutions,
@@ -1222,10 +1332,10 @@ private class CameraXSessionHandle(
     get() = physicalCameraTracker.currentState
 
   override val minZoom: Float
-    get() = camera.cameraInfo.zoomState.value?.minZoomRatio ?: 1f
+    get() = camera.cameraInfo.zoomState.value?.minZoomRatio ?: ZoomLimits.DEFAULT_MIN_ZOOM
 
   override val maxZoom: Float
-    get() = camera.cameraInfo.zoomState.value?.maxZoomRatio ?: 4f
+    get() = camera.cameraInfo.zoomState.value?.maxZoomRatio ?: ZoomLimits.DEFAULT_MAX_ZOOM
 
   override val hasFlash: Boolean
     get() = camera.cameraInfo.hasFlashUnit()
@@ -1243,15 +1353,29 @@ private class CameraXSessionHandle(
     get() = previewProcessor?.isActiveAndHealthy() == true
 
   override val currentZoomRatio: Float
-    get() = camera.cameraInfo.zoomState.value?.zoomRatio ?: 1f
+    get() = camera.cameraInfo.zoomState.value?.zoomRatio ?: ZoomLimits.DEFAULT_MIN_ZOOM
 
   override fun observeZoomState(onZoomChanged: (Float) -> Unit) {
+    observeZoomStateDetails { snapshot -> onZoomChanged(snapshot.zoomRatio) }
+  }
+
+  override fun observeZoomStateDetails(onZoomChanged: (ZoomStateSnapshot) -> Unit) {
     zoomObserver?.let { existing ->
       runCatching { camera.cameraInfo.zoomState.removeObserver(existing) }
     }
     val observer = Observer<ZoomState> { state ->
-      if (state != null) {
-        onZoomChanged(state.zoomRatio)
+      if (state != null &&
+        state.zoomRatio.isFinite() &&
+        state.minZoomRatio.isFinite() &&
+        state.maxZoomRatio.isFinite()
+      ) {
+        onZoomChanged(
+          ZoomStateSnapshot(
+            zoomRatio = state.zoomRatio,
+            minZoomRatio = state.minZoomRatio,
+            maxZoomRatio = state.maxZoomRatio,
+          ),
+        )
       }
     }
     zoomObserver = observer
@@ -1284,7 +1408,33 @@ private class CameraXSessionHandle(
   }
 
   override fun applyZoom(zoomRatio: Float) {
-    camera.cameraControl.setZoomRatio(zoomRatio.coerceIn(minZoom, maxZoom))
+    applyZoomWithResult(zoomRatio) {}
+  }
+
+  override fun applyZoomWithResult(
+    zoomRatio: Float,
+    onResult: (Result<Unit>) -> Unit,
+  ) {
+    val safeZoom = ZoomLimits.clamp(zoomRatio, minZoom, maxZoom)
+    val future =
+      runCatching { camera.cameraControl.setZoomRatio(safeZoom) }
+        .getOrElse { error ->
+          mainExecutor.execute { onResult(Result.failure(error)) }
+          return
+        }
+    future.addListener(
+      {
+        val outcome =
+          try {
+            future.get()
+            Result.success(Unit)
+          } catch (t: Throwable) {
+            Result.failure(t)
+          }
+        onResult(outcome)
+      },
+      mainExecutor,
+    )
   }
 
   override fun applyExposureEv(targetEv: Float) {

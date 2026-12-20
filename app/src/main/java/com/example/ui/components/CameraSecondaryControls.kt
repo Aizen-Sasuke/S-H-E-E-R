@@ -48,6 +48,7 @@ import com.example.model.SecondaryPanel
 import com.example.model.SheerResolutionResolver
 import com.example.model.SheerSettings
 import com.example.model.TimerOption
+import com.example.model.ZoomLimits
 import com.example.ui.theme.SheerColors
 import com.example.ui.theme.SheerTheme
 import com.example.viewmodel.SheerUiState
@@ -147,17 +148,27 @@ fun SheerSecondaryControlsBar(
 ) {
   val isBound = bindState is CameraBindState.Bound
   val bound = bindState as? CameraBindState.Bound
-  val minZ = bound?.minZoom ?: 1.0f
-  val maxZ = (bound?.maxZoom ?: 4.0f).coerceAtMost(10.0f)
+  val zoomBounds =
+    ZoomLimits.resolveBounds(
+      reportedMinZoom = bound?.minZoom ?: ZoomLimits.DEFAULT_MIN_ZOOM,
+      reportedMaxZoom = bound?.maxZoom ?: ZoomLimits.DEFAULT_MAX_ZOOM,
+    )
+  val minZ = zoomBounds.minZoom
+  val maxZ = zoomBounds.maxZoom
+  val isZoomAdjustable = isBound && zoomBounds.isAdjustable
   val zoomStops =
     remember(minZ, maxZ, bound?.availableRearLenses) {
-      val hints =
-        if (uiState.lensFacing == CameraLensFacing.REAR) {
-          bound?.availableRearLenses?.map { it.zoomHint }.orEmpty()
-        } else {
-          emptyList()
-        }
-      PhysicalLensClassifier.computeZoomStops(minZ, maxZ, hints)
+      if (!zoomBounds.isAdjustable) {
+        emptyList()
+      } else {
+        val hints =
+          if (uiState.lensFacing == CameraLensFacing.REAR) {
+            bound?.availableRearLenses?.map { it.zoomHint }.orEmpty()
+          } else {
+            emptyList()
+          }
+        PhysicalLensClassifier.computeZoomStops(minZ, maxZ, hints)
+      }
     }
   val resolutionPresets =
     remember(bound?.supportedResolutions, uiState.aspectRatio) {
@@ -212,8 +223,10 @@ fun SheerSecondaryControlsBar(
                 Slider(
                   value = uiState.zoomRatio.coerceIn(minZ, maxZ),
                   onValueChange = onZoomChange,
-                  valueRange = minZ..maxZ.coerceAtLeast(minZ + 0.1f),
-                  enabled = isBound,
+                  valueRange =
+                    if (zoomBounds.isAdjustable) minZ..maxZ
+                    else minZ..(minZ + 0.1f),
+                  enabled = isZoomAdjustable,
                   colors =
                     SliderDefaults.colors(
                       thumbColor = SheerColors.WarmIvory,
@@ -223,7 +236,7 @@ fun SheerSecondaryControlsBar(
                   modifier = Modifier.weight(1f).testTag("zoom_slider"),
                 )
               }
-              if (zoomStops.size >= 2) {
+              if (isZoomAdjustable && zoomStops.size >= 2) {
                 Row(
                   modifier =
                     Modifier
@@ -238,7 +251,7 @@ fun SheerSecondaryControlsBar(
                     SecondaryOptionPill(
                       text = label,
                       selected = abs(uiState.zoomRatio - stop) < 0.12f,
-                      enabled = isBound,
+                      enabled = isZoomAdjustable,
                       onClick = { onZoomChange(stop) },
                       testTag = "zoom_stop_${label.replace('.', '_').replace("×", "x")}",
                     )

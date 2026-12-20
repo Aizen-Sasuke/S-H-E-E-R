@@ -33,6 +33,7 @@ import com.example.model.SheerPresets
 import com.example.model.SheerResolutionResolver
 import com.example.model.SheerSettings
 import com.example.model.TimerOption
+import com.example.model.ZoomLimits
 import com.example.model.ZoomRequestThrottler
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
@@ -263,7 +264,7 @@ class SheerViewModel internal constructor(
     viewModelScope.launch {
       cameraController.liveZoomRatio.collect { liveZoom ->
         val bound = cameraBindState.value as? CameraBindState.Bound ?: return@collect
-        val clamped = liveZoom.coerceIn(bound.minZoom, bound.maxZoom)
+        val clamped = ZoomLimits.clamp(liveZoom, bound.minZoom, bound.maxZoom)
         _uiState.update { state ->
           if (abs(state.zoomRatio - clamped) > 0.02f) {
             state.copy(zoomRatio = clamped)
@@ -271,6 +272,14 @@ class SheerViewModel internal constructor(
             state
           }
         }
+      }
+    }
+    viewModelScope.launch {
+      cameraController.zoomFailureRollback.collect { rollbackZoom ->
+        val bound = cameraBindState.value as? CameraBindState.Bound ?: return@collect
+        val clamped = ZoomLimits.clamp(rollbackZoom, bound.minZoom, bound.maxZoom)
+        zoomThrottler.reset(clamped)
+        _uiState.update { state -> state.copy(zoomRatio = clamped) }
       }
     }
     if (refreshOnInit) {
@@ -348,7 +357,8 @@ class SheerViewModel internal constructor(
     val bound = cameraBindState.value as? CameraBindState.Bound ?: return
     cancelPendingTimer()
     if (lens.switchStrategy == LensSwitchStrategy.LOGICAL_ZOOM_TARGET) {
-      val targetZoom = lens.zoomHint.coerceIn(bound.minZoom, bound.maxZoom)
+      val bounds = ZoomLimits.resolveBounds(bound.minZoom, bound.maxZoom)
+      val targetZoom = ZoomLimits.clamp(lens.zoomHint, bounds.minZoom, bounds.maxZoom)
       zoomThrottler.reset(targetZoom)
       cameraController.applyZoom(targetZoom)
       // Do not claim the requested sensor is active until CaptureResult confirms it.
@@ -361,11 +371,13 @@ class SheerViewModel internal constructor(
       }
     } else {
       zoomThrottler.reset(1.0f)
+      cameraController.applyExposureEv(0.0f)
       _uiState.update {
         it.copy(
           selectedRearCameraId = lens.cameraId,
           activeLogicalLensId = null,
           zoomRatio = 1.0f,
+          exposureEv = 0.0f,
           isFlashExpanded = false,
         )
       }
@@ -471,9 +483,12 @@ class SheerViewModel internal constructor(
 
   fun setZoomRatio(zoom: Float, force: Boolean = true) {
     val bound = cameraBindState.value as? CameraBindState.Bound
-    val min = bound?.minZoom ?: 1.0f
-    val max = bound?.maxZoom ?: 4.0f
-    val clamped = zoom.coerceIn(min, max)
+    val bounds =
+      ZoomLimits.resolveBounds(
+        reportedMinZoom = bound?.minZoom ?: ZoomLimits.DEFAULT_MIN_ZOOM,
+        reportedMaxZoom = bound?.maxZoom ?: ZoomLimits.DEFAULT_MAX_ZOOM,
+      )
+    val clamped = ZoomLimits.clamp(zoom, bounds.minZoom, bounds.maxZoom)
     if (zoomThrottler.shouldDispatch(clamped, force = force)) {
       cameraController.applyZoom(clamped)
     }

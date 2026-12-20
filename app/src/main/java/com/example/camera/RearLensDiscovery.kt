@@ -321,14 +321,21 @@ internal object RearLensDiscovery {
 
     if (rawLenses.isEmpty()) return emptyList()
 
-    val wideBaselineEq =
-      rawLenses
-        .mapNotNull { it.eqFocalMm }
-        .minByOrNull { abs(it - 26f) }
+    val wideCandidates = rawLenses.filter { it.eqFocalMm != null && it.eqFocalMm in 22f..35f }
+    val primaryWideLens =
+      wideCandidates.minWithOrNull(
+        compareBy<RawLens> { if (it.eqFocalMm != null && it.eqFocalMm in 22f..29f) 0 else 1 }
+          .thenBy { if ((it.minFocusDiopters ?: 0f) < 15f) 0 else 1 }
+          .thenBy { if (it.hasFlash) 0 else 1 }
+          .thenBy { abs((it.eqFocalMm ?: 26f) - 26f) },
+      ) ?: rawLenses.filter { it.eqFocalMm != null }.minByOrNull { abs((it.eqFocalMm ?: 26f) - 26f) }
+
+    val wideBaselineEq = primaryWideLens?.eqFocalMm
 
     val classified =
       rawLenses
         .map { raw ->
+          val isPrimaryWide = raw === primaryWideLens
           val role =
             PhysicalLensClassifier.classifyRearLens(
               focalLengthMm = raw.focalMm,
@@ -336,7 +343,11 @@ internal object RearLensDiscovery {
               baseWideEquivalentMm = wideBaselineEq,
               minFocusDistanceDiopters = raw.minFocusDiopters,
               isDedicatedMacroCandidate =
-                rawLenses.size >= 3 && raw.eqFocalMm != null && raw.eqFocalMm in 22f..40f,
+                !isPrimaryWide &&
+                  rawLenses.size >= 3 &&
+                  raw.eqFocalMm != null &&
+                  raw.eqFocalMm in 22f..40f,
+              isPrimaryWideLens = isPrimaryWide,
             )
           val rawHint =
             if (raw.eqFocalMm != null && wideBaselineEq != null && wideBaselineEq > 0f) {

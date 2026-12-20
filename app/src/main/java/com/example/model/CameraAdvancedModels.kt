@@ -643,8 +643,14 @@ object PhysicalLensClassifier {
     baseWideEquivalentMm: Float?,
     minFocusDistanceDiopters: Float? = null,
     isDedicatedMacroCandidate: Boolean = false,
+    isPrimaryWideLens: Boolean = false,
   ): PhysicalLensRole {
-    if (isDedicatedMacroCandidate && minFocusDistanceDiopters != null && minFocusDistanceDiopters >= 10f) {
+    if (
+      !isPrimaryWideLens &&
+      isDedicatedMacroCandidate &&
+      minFocusDistanceDiopters != null &&
+      minFocusDistanceDiopters >= 10f
+    ) {
       return PhysicalLensRole.MACRO
     }
     if (equivalentFocalLengthMm != null && baseWideEquivalentMm != null && baseWideEquivalentMm > 0f) {
@@ -677,8 +683,12 @@ object PhysicalLensClassifier {
     maxZoom: Float,
     lensZoomHints: List<Float> = emptyList(),
   ): List<Float> {
-    val safeMin = minZoom.coerceAtLeast(0.1f)
-    val safeMax = max(safeMin, maxZoom)
+    val bounds = ZoomLimits.resolveBounds(minZoom, maxZoom)
+    if (!bounds.isAdjustable) {
+      return listOf(bounds.minZoom)
+    }
+    val safeMin = bounds.minZoom.coerceAtLeast(0.1f)
+    val safeMax = max(safeMin, bounds.maxZoom)
     val candidates = mutableListOf<Float>()
 
     if (safeMin < 0.85f) {
@@ -688,7 +698,7 @@ object PhysicalLensClassifier {
     listOf(1.0f, 2.0f, 3.0f, 5.0f).forEach { std ->
       if (std in safeMin..safeMax) candidates.add(std)
     }
-    if (safeMax > 1.0f && candidates.none { abs(it - safeMax) < 0.25f } && safeMax <= 10.0f) {
+    if (safeMax > 1.0f && candidates.none { abs(it - safeMax) < 0.25f }) {
       candidates.add(roundStop(safeMax))
     }
 
@@ -703,6 +713,42 @@ object PhysicalLensClassifier {
   }
 
   private fun roundStop(value: Float): Float = (value * 10f).roundToInt() / 10f
+}
+
+/**
+ * Single source of truth for effective zoom bounds shared by camera controller, ViewModel,
+ * pinch-to-zoom, slider, and quick zoom stops.
+ */
+object ZoomLimits {
+  const val DEFAULT_MIN_ZOOM: Float = 1.0f
+  const val DEFAULT_MAX_ZOOM: Float = 4.0f
+  const val MAX_USER_ZOOM: Float = 10.0f
+  const val FIXED_ZOOM_EPSILON: Float = 0.01f
+
+  data class Bounds(
+    val minZoom: Float,
+    val maxZoom: Float,
+  ) {
+    val isAdjustable: Boolean
+      get() = (maxZoom - minZoom) > FIXED_ZOOM_EPSILON
+  }
+
+  fun resolveBounds(reportedMinZoom: Float, reportedMaxZoom: Float): Bounds {
+    val safeMin =
+      if (reportedMinZoom.isFinite() && reportedMinZoom > 0f) reportedMinZoom
+      else DEFAULT_MIN_ZOOM
+    val safeReportedMax =
+      if (reportedMaxZoom.isFinite() && reportedMaxZoom > 0f) reportedMaxZoom
+      else DEFAULT_MAX_ZOOM
+    val effectiveMax = max(safeMin, min(safeReportedMax, MAX_USER_ZOOM))
+    return Bounds(minZoom = safeMin, maxZoom = effectiveMax)
+  }
+
+  fun clamp(zoomRatio: Float, reportedMinZoom: Float, reportedMaxZoom: Float): Float {
+    val bounds = resolveBounds(reportedMinZoom, reportedMaxZoom)
+    val safeZoom = if (zoomRatio.isFinite()) zoomRatio else bounds.minZoom
+    return safeZoom.coerceIn(bounds.minZoom, bounds.maxZoom)
+  }
 }
 
 /**
